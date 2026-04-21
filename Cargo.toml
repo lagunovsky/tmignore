@@ -1,0 +1,31 @@
+[package]
+name = "tmignore"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Exclude development dependency directories from Time Machine backups"
+license = "MIT"
+readme = "README.md"
+keywords = ["macos", "timemachine", "backup", "cli", "dev-tools"]
+categories = ["command-line-utilities", "filesystem"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+console = "0.15"
+dirs = "5"
+ignore = "0.4"
+indicatif = "0.17"
+num_cpus = "1"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shellexpand = "3"
+toml = "0.8"
+xattr = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

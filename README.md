@@ -55,7 +55,7 @@ tmignore uninstall                # remove the LaunchAgent
 
 Common flags:
 
-- `--dry-run` — show what would be excluded; don't call into the filesystem
+- `--dry-run` — show what would be excluded; don't write any exclusions or state
 - `-v / --verbose` — include `already excluded` rows and diagnostics
 - `--scan-path PATH` — override scan roots (repeatable)
 - `--exclude-path PATH` — skip these paths (repeatable)

@@ -2,19 +2,29 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 
 use crate::paths;
 
 /// tmignore state — the list of exclusions we applied via tmutil. Stored in
 /// ~/.config/tmignore/state.json. Used by `list` and `reset`.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct State {
     #[serde(default = "default_version")]
     pub version: u32,
 
     #[serde(default)]
     pub exclusions: BTreeMap<PathBuf, ExclusionRecord>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            version: default_version(),
+            exclusions: BTreeMap::new(),
+        }
+    }
 }
 
 fn default_version() -> u32 {
@@ -38,8 +48,13 @@ impl State {
         if text.trim().is_empty() {
             return Ok(State::default());
         }
-        serde_json::from_str(&text)
-            .with_context(|| format!("failed to parse state: {}", path.display()))
+        let mut state: State = serde_json::from_str(&text)
+            .with_context(|| format!("failed to parse state: {}", path.display()))?;
+        // Version 0 only ever came from a State::default() bug — normalize.
+        if state.version == 0 {
+            state.version = default_version();
+        }
+        Ok(state)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -56,14 +71,18 @@ impl State {
         Ok(())
     }
 
+    /// Record an exclusion. For an already-tracked path only the reason is
+    /// refreshed — `added_at` keeps the original timestamp.
     pub fn add(&mut self, path: &Path, reason: String) {
-        self.exclusions.insert(
-            path.to_path_buf(),
-            ExclusionRecord {
-                added_at: Utc::now(),
-                reason,
-            },
-        );
+        match self.exclusions.entry(path.to_path_buf()) {
+            Entry::Occupied(mut e) => e.get_mut().reason = reason,
+            Entry::Vacant(e) => {
+                e.insert(ExclusionRecord {
+                    added_at: Utc::now(),
+                    reason,
+                });
+            }
+        }
     }
 
     pub fn remove(&mut self, path: &Path) -> Option<ExclusionRecord> {

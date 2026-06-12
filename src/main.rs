@@ -31,7 +31,7 @@ fn run() -> Result<()> {
         Command::Scan(args) => cmd_scan(&config, verbose, args),
         Command::List => cmd_list(),
         Command::Reset(args) => cmd_reset(args),
-        Command::Install(args) => cmd_install(&config, args),
+        Command::Install(args) => cmd_install(&config, args, cli.config.as_deref()),
         Command::Uninstall => service::uninstall(),
     }
 }
@@ -124,7 +124,27 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
     let mut would_remove = 0usize;
 
     for path in paths {
-        let excluded_now = tmutil::is_excluded(&path).unwrap_or(false);
+        // A deleted path takes its xattr with it — drop the record.
+        if !path.exists() {
+            missing += 1;
+            if args.dry_run {
+                output::dim(format!("{} (path no longer exists)", path.display()));
+            } else {
+                state.remove(&path);
+            }
+            continue;
+        }
+
+        let excluded_now = match tmutil::is_excluded(&path) {
+            Ok(v) => v,
+            Err(e) => {
+                // Can't tell whether the exclusion is still there (e.g. no
+                // permission) — keep the record and report.
+                failures += 1;
+                output::error(format!("{e:#}"));
+                continue;
+            }
+        };
         if !excluded_now {
             missing += 1;
             if args.dry_run {
@@ -164,10 +184,11 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
 
     println!();
     if args.dry_run {
-        output::info(format!(
-            "dry-run: would remove {}, already gone {}",
-            would_remove, missing
-        ));
+        let mut msg = format!("dry-run: would remove {would_remove}, already gone {missing}");
+        if failures > 0 {
+            msg.push_str(&format!(", errors {failures}"));
+        }
+        output::info(msg);
     } else {
         output::success(format!(
             "removed {}, already gone {}, failed {}",
@@ -177,7 +198,11 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
     Ok(())
 }
 
-fn cmd_install(config: &config::Config, args: cli::InstallArgs) -> Result<()> {
+fn cmd_install(
+    config: &config::Config,
+    args: cli::InstallArgs,
+    config_path: Option<&std::path::Path>,
+) -> Result<()> {
     let interval = args.interval.unwrap_or(config.service_interval_seconds);
-    service::install(interval)
+    service::install(interval, config_path)
 }

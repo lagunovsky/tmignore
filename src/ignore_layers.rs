@@ -3,8 +3,6 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::path::{Path, PathBuf};
 
-use crate::paths;
-
 /// One layer of ignore rules: the directory patterns are relative to, plus
 /// the rules themselves. `source` is a human-readable origin (".tmignore",
 /// ".gitignore", "global:/path/.dockerignore").
@@ -86,13 +84,15 @@ pub fn load_local_ignore_file(path: &Path, source: &str) -> Result<IgnoreLayer> 
     })
 }
 
-/// Build a layer from a global ignore file. Root is the home directory
-/// (analogous to git's `core.excludesFile`).
+/// Build a layer from a global ignore file (analogous to git's
+/// `core.excludesFile`). Rooted at the filesystem root so patterns apply to
+/// every scan path, including ones outside $HOME; anchored patterns
+/// (`/foo/bar`) therefore match absolute paths.
 pub fn load_global_ignore_file(path: &Path) -> Result<Option<IgnoreLayer>> {
     if !path.exists() {
         return Ok(None);
     }
-    let root = paths::home()?;
+    let root = PathBuf::from("/");
     let mut builder = GitignoreBuilder::new(&root);
     if let Some(err) = builder.add(path) {
         return Err(anyhow::anyhow!(

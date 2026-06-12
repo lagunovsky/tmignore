@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ignore::{WalkBuilder, WalkState};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::collections::{HashMap, HashSet};
@@ -131,6 +131,7 @@ pub fn run_scan(config: &Config, opts: &ScanOptions) -> Result<ScanReport> {
             visited: visited.clone(),
             workers,
             verbose: opts.verbose,
+            pb: pb_scan.clone(),
         };
         for sp in &scan_paths {
             scan_one(sp, &ctx);
@@ -167,7 +168,7 @@ pub fn run_scan(config: &Config, opts: &ScanOptions) -> Result<ScanReport> {
         candidates.len()
     ));
 
-    apply_exclusions(candidates, opts)
+    apply_exclusions(candidates, opts, workers)
 }
 
 struct ScanContext {
@@ -178,6 +179,7 @@ struct ScanContext {
     visited: Arc<AtomicU64>,
     workers: usize,
     verbose: bool,
+    pb: ProgressBar,
 }
 
 fn scan_one(root: &Path, ctx: &ScanContext) {
@@ -190,13 +192,16 @@ fn scan_one(root: &Path, ctx: &ScanContext) {
         let candidates = ctx.candidates.clone();
         let visited = ctx.visited.clone();
         let verbose = ctx.verbose;
+        let pb = ctx.pb.clone();
 
         Box::new(move |res| {
             let entry = match res {
                 Ok(e) => e,
                 Err(e) => {
                     if verbose {
-                        output::dim(format!("walk: {e}"));
+                        // suspend() keeps the message from being garbled by
+                        // the active spinner redraws.
+                        pb.suspend(|| output::dim(format!("walk: {e}")));
                     }
                     return WalkState::Continue;
                 }
@@ -339,6 +344,7 @@ fn build_walker(root: &Path, workers: usize) -> WalkBuilder {
 fn apply_exclusions(
     candidates: HashMap<PathBuf, Reason>,
     opts: &ScanOptions,
+    workers: usize,
 ) -> Result<ScanReport> {
     use rayon::prelude::*;
 
@@ -367,22 +373,29 @@ fn apply_exclusions(
     // Stage 1: size every candidate + check tmutil status in parallel.
     // `du -sk` and `tmutil isexcluded` are IO-bound; rayon dispatches them
     // across threads. Order is preserved by collecting from par_iter.
+    // A local pool so the `workers` setting applies here too, not just
+    // to the walk.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .context("failed to build thread pool")?;
     let pb = make_work_spinner("checking candidates", keep.len());
-    let mut prepared: Vec<Prepared> = keep
-        .par_iter()
-        .map(|(path, reason)| {
-            let size = tmutil::dir_size_bytes(path);
-            let already = tmutil::is_excluded(path).map_err(|e| e.to_string());
-            pb.inc(1);
-            Prepared {
-                path: path.clone(),
-                reason: reason.clone(),
-                size,
-                already,
-                apply_error: None,
-            }
-        })
-        .collect();
+    let mut prepared: Vec<Prepared> = pool.install(|| {
+        keep.par_iter()
+            .map(|(path, reason)| {
+                let size = tmutil::dir_size_bytes(path);
+                let already = tmutil::is_excluded(path).map_err(|e| e.to_string());
+                pb.inc(1);
+                Prepared {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                    size,
+                    already,
+                    apply_error: None,
+                }
+            })
+            .collect()
+    });
     pb.finish_and_clear();
 
     // Stage 2: apply exclusions (skip in dry_run). `tmutil::add_exclusion`

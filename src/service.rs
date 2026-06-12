@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::output;
@@ -15,11 +15,41 @@ pub fn plist_path() -> Result<PathBuf> {
         .join(format!("{LABEL}.plist")))
 }
 
-pub fn install(interval_seconds: u64) -> Result<()> {
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn human_interval(seconds: u64) -> String {
+    if seconds.is_multiple_of(3600) {
+        format!("{} h", seconds / 3600)
+    } else if seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+pub fn install(interval_seconds: u64, config_path: Option<&Path>) -> Result<()> {
     let exe = std::env::current_exe().context("cannot determine current executable path")?;
     let exe_str = exe
         .to_str()
         .context("executable path is not valid UTF-8")?;
+
+    // The agent runs with its own cwd, so a relative --config must be made
+    // absolute before it goes into the plist.
+    let config_args = match config_path {
+        Some(p) => {
+            let abs = std::fs::canonicalize(p)
+                .with_context(|| format!("cannot resolve config path: {}", p.display()))?;
+            format!(
+                "\n        <string>--config</string>\n        <string>{}</string>",
+                xml_escape(&abs.display().to_string())
+            )
+        }
+        None => String::new(),
+    };
 
     let plist_path = plist_path()?;
     if let Some(parent) = plist_path.parent() {
@@ -40,8 +70,8 @@ pub fn install(interval_seconds: u64) -> Result<()> {
     <string>{LABEL}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{exe_str}</string>
-        <string>scan</string>
+        <string>{exe_esc}</string>
+        <string>scan</string>{config_args}
     </array>
     <key>StartInterval</key>
     <integer>{interval_seconds}</integer>
@@ -60,8 +90,9 @@ pub fn install(interval_seconds: u64) -> Result<()> {
 </dict>
 </plist>
 "#,
-        stdout = stdout_log.display(),
-        stderr = stderr_log.display(),
+        exe_esc = xml_escape(exe_str),
+        stdout = xml_escape(&stdout_log.display().to_string()),
+        stderr = xml_escape(&stderr_log.display().to_string()),
     );
 
     std::fs::write(&plist_path, plist)
@@ -83,8 +114,8 @@ pub fn install(interval_seconds: u64) -> Result<()> {
     }
 
     output::success(format!(
-        "installed LaunchAgent {LABEL} (every {} min)",
-        interval_seconds / 60
+        "installed LaunchAgent {LABEL} (every {})",
+        human_interval(interval_seconds)
     ));
     output::dim(format!("plist: {}", plist_path.display()));
     output::dim(format!("logs:  {}", log_dir.display()));

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-09
 
 - Added: TMIgnore, a menu bar app around the scanner. It scans on a schedule from every hour to every day, shows the last scan and how much is excluded, lists the excluded folders, checks Full Disk Access, and updates itself. On first launch it replaces the LaunchAgent from `tmignore install`
 - Added: scheduled scans run at low priority on two threads, so they stay out of the way; a scan you start yourself uses every core, and starting one during a scheduled scan restarts it at full speed

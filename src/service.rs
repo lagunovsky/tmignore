@@ -31,11 +31,28 @@ fn human_interval(seconds: u64) -> String {
     }
 }
 
+/// True for binaries under `<crate>/target/...` — build artefacts that
+/// `cargo clean` (or tools like Mole that purge `target/`) remove at will.
+fn is_cargo_build_output(exe: &Path) -> bool {
+    exe.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|n| n == "target")
+            && dir
+                .parent()
+                .is_some_and(|crate_dir| crate_dir.join("Cargo.toml").exists())
+    })
+}
+
 pub fn install(interval_seconds: u64, config_path: Option<&Path>) -> Result<()> {
     let exe = std::env::current_exe().context("cannot determine current executable path")?;
-    let exe_str = exe
-        .to_str()
-        .context("executable path is not valid UTF-8")?;
+    if is_cargo_build_output(&exe) {
+        bail!(
+            "refusing to install from a cargo build directory ({}): `cargo clean` or a \
+             disk cleaner will delete the binary and the agent stops running. \
+             Run `cargo install --path .` and then `tmignore install`.",
+            exe.display()
+        );
+    }
+    let exe_str = exe.to_str().context("executable path is not valid UTF-8")?;
 
     // The agent runs with its own cwd, so a relative --config must be made
     // absolute before it goes into the plist.

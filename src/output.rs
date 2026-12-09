@@ -1,5 +1,35 @@
+//! Everything the CLI prints goes through here, so JSON mode can silence the
+//! human-oriented output in one place.
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the one module that prints"
+)]
+
 use console::{Alignment, Style, pad_str, style};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// JSON mode (`--json`): stdout carries only machine-readable output, so
+/// the human-oriented messages below are dropped. Errors still go to stderr.
+static JSON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_json(on: bool) {
+    JSON.store(on, Ordering::Relaxed);
+}
+
+pub fn is_json() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// Print one JSON value as a line on stdout (NDJSON) and flush, so a reader
+/// on the other end of a pipe sees it immediately.
+pub fn json_line(value: &serde_json::Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{value}");
+    let _ = out.flush();
+}
 
 /// Reason why a path became an exclusion candidate.
 #[derive(Debug, Clone)]
@@ -8,6 +38,9 @@ pub enum Reason {
     Sentinel { sentinel: String },
     /// Unconditional system cache (~/.cargo/registry etc.).
     Cache,
+    /// A directory marked with a `CACHEDIR.TAG` (Cache Directory Tagging
+    /// Specification), as Cargo, Gradle, uv and others write.
+    CacheTag,
     /// Explicit pattern from `.tmignore`.
     Tmignore,
     /// Pattern from an external ignore file (local or global).
@@ -19,6 +52,7 @@ impl Reason {
         match self {
             Reason::Sentinel { sentinel } => format!("sentinel:{sentinel}"),
             Reason::Cache => "cache".to_string(),
+            Reason::CacheTag => "cachedir-tag".to_string(),
             Reason::Tmignore => "tmignore".to_string(),
             Reason::ExternalIgnore { source } => format!("ignore:{source}"),
         }
@@ -28,6 +62,9 @@ impl Reason {
         let s = match self {
             Reason::Sentinel { sentinel } => Style::new().cyan().apply_to(format!("[{sentinel}]")),
             Reason::Cache => Style::new().magenta().apply_to("[cache]".to_string()),
+            Reason::CacheTag => Style::new()
+                .magenta()
+                .apply_to("[CACHEDIR.TAG]".to_string()),
             Reason::Tmignore => Style::new().yellow().apply_to("[.tmignore]".to_string()),
             Reason::ExternalIgnore { source } => {
                 Style::new().blue().apply_to(format!("[{source}]"))
@@ -38,15 +75,42 @@ impl Reason {
 }
 
 pub fn success(msg: impl AsRef<str>) {
+    if is_json() {
+        return;
+    }
     println!("{} {}", style("✓").green().bold(), msg.as_ref());
 }
 
 pub fn info(msg: impl AsRef<str>) {
+    if is_json() {
+        return;
+    }
     println!("{} {}", style("→").cyan(), msg.as_ref());
 }
 
 pub fn warn(msg: impl AsRef<str>) {
+    if is_json() {
+        return;
+    }
     println!("{} {}", style("!").yellow().bold(), msg.as_ref());
+}
+
+/// A plain line of human output (list rows, tables).
+pub fn line(msg: impl AsRef<str>) {
+    if is_json() {
+        return;
+    }
+    println!("{}", msg.as_ref());
+}
+
+pub fn blank() {
+    line("");
+}
+
+/// Output that is the command's result (a path, a JSON document): printed
+/// in every mode.
+pub fn data(msg: impl AsRef<str>) {
+    println!("{}", msg.as_ref());
 }
 
 pub fn error(msg: impl AsRef<str>) {
@@ -54,10 +118,17 @@ pub fn error(msg: impl AsRef<str>) {
 }
 
 pub fn dim(msg: impl AsRef<str>) {
+    if is_json() {
+        return;
+    }
     println!("  {}", style(msg.as_ref()).dim());
 }
 
 /// Human-readable size in binary units (KB/MB/GB/TB, base 1024).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "shown with at most two decimals; the lost bits are far below that"
+)]
 pub fn format_bytes(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
@@ -92,6 +163,9 @@ const ACTION_WIDTH: usize = 17;
 const SIZE_WIDTH: usize = 10;
 
 pub fn exclusion_line(path: &Path, reason: &Reason, size: Option<&str>, action: Action) {
+    if is_json() {
+        return;
+    }
     let reason_str = reason.label();
     let reason_col = pad_str(&reason_str, REASON_WIDTH, Alignment::Left, None);
 

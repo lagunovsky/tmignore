@@ -16,6 +16,11 @@ pub struct State {
 
     #[serde(default)]
     pub exclusions: BTreeMap<PathBuf, ExclusionRecord>,
+
+    /// Summary of the last completed (non-dry-run) scan. Shown by `status`
+    /// and the menu bar app, which also schedules the next run from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scan: Option<LastScan>,
 }
 
 impl Default for State {
@@ -23,8 +28,21 @@ impl Default for State {
         State {
             version: default_version(),
             exclusions: BTreeMap::new(),
+            last_scan: None,
         }
     }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct LastScan {
+    pub finished_at: DateTime<Utc>,
+    pub duration_secs: f64,
+    pub visited_dirs: u64,
+    pub excluded_new: usize,
+    pub bytes_new: u64,
+    pub already_excluded: usize,
+    pub bytes_already: u64,
+    pub failures: usize,
 }
 
 fn default_version() -> u32 {

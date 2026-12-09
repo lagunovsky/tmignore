@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// One layer of ignore rules: the directory patterns are relative to, plus
 /// the rules themselves. `source` is a human-readable origin (".tmignore",
-/// ".gitignore", "global:/path/.dockerignore").
+/// ".gitignore", "<global:/path/.dockerignore>").
 #[derive(Debug, Clone)]
 pub struct IgnoreLayer {
     pub root: PathBuf,
@@ -39,7 +39,7 @@ pub struct IgnoreHierarchy {
 
 impl IgnoreHierarchy {
     /// Match a path against the whole layer stack. Application order:
-    /// global → local_external → tmignore. Last match wins, so .tmignore
+    /// global → `local_external` → tmignore. Last match wins, so .tmignore
     /// effectively overrides everything else.
     pub fn matched(&self, path: &Path, is_dir: bool) -> MatchResult {
         let mut result = MatchResult::None;

@@ -16,7 +16,8 @@ const XATTR_VALUE: &[u8] = &[
     0x63, 0x6f, 0x6d, 0x2e, 0x61, 0x70, 0x70, 0x6c, 0x65, 0x2e, 0x62, 0x61, 0x63, 0x6b, 0x75, 0x70,
     0x64, // "com.apple.backupd"
     0x08, // offset table: object 0 at offset 0x08
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, // trailer: unused/sort, int size 1, ref size 1
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x01, // trailer: unused/sort, int size 1, ref size 1
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // num objects = 1
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // top object = 0
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c, // offset table at 0x1c
@@ -41,8 +42,24 @@ pub fn is_excluded(path: &Path) -> Result<bool> {
 /// xattr is read by backupd at scan time on the next backup pass, so the
 /// exclusion takes effect at the next backup — same as `tmutil`.
 pub fn add_exclusion(path: &Path) -> Result<()> {
-    xattr::set(path, XATTR_KEY, XATTR_VALUE)
-        .with_context(|| format!("setxattr {}", path.display()))
+    match xattr::set(path, XATTR_KEY, XATTR_VALUE) {
+        Ok(()) => Ok(()),
+        // App Management (macOS 13+) blocks changes to app bundles, xattrs
+        // included, for anything not allowed to manage apps.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::PermissionDenied
+                && path.extension().is_some_and(|ext| ext == "app") =>
+        {
+            Err(e).with_context(|| {
+                format!(
+                    "setxattr {}: macOS protects app bundles; exclude the folder that holds \
+                     them, or allow TMIgnore in Privacy & Security → App Management",
+                    path.display()
+                )
+            })
+        }
+        Err(e) => Err(e).with_context(|| format!("setxattr {}", path.display())),
+    }
 }
 
 /// Remove a Time Machine exclusion (clears the xattr).

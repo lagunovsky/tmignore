@@ -17,6 +17,11 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
+    /// Machine-readable output: NDJSON events for `scan`, a JSON document
+    /// for `list` and `status`. Used by the menu bar app.
+    #[arg(long, global = true)]
+    pub json: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -32,11 +37,36 @@ pub enum Command {
     /// Remove all Time Machine exclusions that tmignore created.
     Reset(ResetArgs),
 
-    /// Install a LaunchAgent that runs `scan` periodically.
+    /// Install a `LaunchAgent` that runs `scan` periodically.
     Install(InstallArgs),
 
-    /// Remove the installed LaunchAgent.
+    /// Remove the installed `LaunchAgent`.
     Uninstall,
+
+    /// Show the last scan, the number of recorded exclusions and file locations.
+    Status,
+
+    /// Read or change config.toml.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the config file path.
+    Path,
+
+    /// Print the effective config (defaults applied) as JSON.
+    Show,
+
+    /// Set a top-level key to a JSON value, keeping the file's comments and
+    /// formatting, e.g. `tmignore config set service_interval_seconds 3600`
+    /// or `tmignore config set local_ignore_files '[".gitignore"]'`.
+    Set {
+        key: String,
+        /// JSON value; `null` removes the key.
+        value: String,
+    },
 }
 
 #[derive(Debug, Parser)]
@@ -45,7 +75,7 @@ pub struct ScanArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Override worker count (default: auto / num_cpus).
+    /// Override worker count (default: auto / `num_cpus`).
     #[arg(long)]
     pub workers: Option<usize>,
 

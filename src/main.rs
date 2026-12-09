@@ -9,47 +9,120 @@ mod service;
 mod state;
 mod tmutil;
 
-use anyhow::Result;
+use std::fmt::Write as _;
+
+use anyhow::{Context, Result};
 use clap::Parser;
 use console::style;
+use serde_json::json;
 
 use crate::cli::{Cli, Command};
+
+/// Exit code when another scan holds the lock (`EX_TEMPFAIL`).
+const EXIT_BUSY: i32 = 75;
+
+#[derive(Debug)]
+struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another tmignore scan is already running")
+    }
+}
+
+impl std::error::Error for Busy {}
 
 fn main() {
     if let Err(e) = run() {
         output::error(format!("{e:#}"));
-        std::process::exit(1);
+        let code = if e.is::<Busy>() { EXIT_BUSY } else { 1 };
+        std::process::exit(code);
     }
 }
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let config = config::Config::load(cli.config.as_ref())?;
-    let verbose = cli.verbose;
+    output::set_json(cli.json);
+    // Loaded per command: `config set` must work even when the current file
+    // doesn't parse — that's how a broken value gets fixed.
+    let load = || config::Config::load(cli.config.as_ref());
 
-    match cli.command {
-        Command::Scan(args) => cmd_scan(&config, verbose, args),
+    match &cli.command {
+        Command::Scan(args) => cmd_scan(&load()?, cli.verbose, args),
         Command::List => cmd_list(),
         Command::Reset(args) => cmd_reset(args),
-        Command::Install(args) => cmd_install(&config, args, cli.config.as_deref()),
+        Command::Install(args) => cmd_install(&load()?, args, cli.config.as_deref()),
         Command::Uninstall => service::uninstall(),
+        Command::Status => cmd_status(&load()?),
+        Command::Config(cmd) => cmd_config(cmd, cli.config.as_deref()),
     }
 }
 
-fn cmd_scan(config: &config::Config, verbose: bool, args: cli::ScanArgs) -> Result<()> {
+/// Held for the whole scan, so the `LaunchAgent`, the app and a manual run
+/// never write exclusions and state.json at the same time.
+fn acquire_scan_lock() -> Result<std::fs::File> {
+    let dir = paths::config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("scan.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Busy.into()),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("failed to lock {}", path.display()))
+        }
+    }
+}
+
+fn cmd_scan(config: &config::Config, verbose: bool, args: &cli::ScanArgs) -> Result<()> {
     let opts = scanner::ScanOptions {
         dry_run: args.dry_run,
         verbose,
-        cli_scan_paths: args.scan_path,
-        cli_exclude_paths: args.exclude_path,
-        cli_local_ignores: args.local_ignore,
-        cli_global_ignores: args.global_ignore,
+        cli_scan_paths: args.scan_path.clone(),
+        cli_exclude_paths: args.exclude_path.clone(),
+        cli_local_ignores: args.local_ignore.clone(),
+        cli_global_ignores: args.global_ignore.clone(),
         cli_workers: args.workers,
     };
 
+    let _lock = if opts.dry_run {
+        None
+    } else {
+        Some(acquire_scan_lock()?)
+    };
     let report = scanner::run_scan(config, &opts)?;
 
-    println!();
+    if output::is_json() {
+        let excluded: Vec<_> = report
+            .excluded
+            .iter()
+            .map(|(path, reason, size)| json!({"path": path, "reason": reason.short(), "bytes": size}))
+            .collect();
+        let failures: Vec<_> = report
+            .failures
+            .iter()
+            .map(|(path, error)| json!({"path": path, "error": error}))
+            .collect();
+        output::json_line(&json!({
+            "event": "done",
+            "dry_run": opts.dry_run,
+            "duration_secs": report.duration.as_secs_f64(),
+            "visited_dirs": report.visited,
+            "excluded": excluded,
+            "bytes_new": report.total_bytes,
+            "already_excluded": report.already_excluded,
+            "bytes_already": report.total_already_bytes,
+            "failures": failures,
+        }));
+        return Ok(());
+    }
+
+    output::blank();
     let total_str = output::format_bytes(report.total_bytes);
     let already_str = output::format_bytes(report.total_already_bytes);
     if opts.dry_run {
@@ -77,6 +150,23 @@ fn cmd_scan(config: &config::Config, verbose: bool, args: cli::ScanArgs) -> Resu
 
 fn cmd_list() -> Result<()> {
     let state = state::State::load()?;
+    if output::is_json() {
+        let items: Vec<_> = state
+            .exclusions
+            .iter()
+            .map(|(path, record)| {
+                json!({
+                    "path": path,
+                    "reason": record.reason,
+                    "added_at": record.added_at,
+                    "excluded": tmutil::is_excluded(path).unwrap_or(false),
+                    "exists": path.exists(),
+                })
+            })
+            .collect();
+        output::json_line(&json!(items));
+        return Ok(());
+    }
     if state.exclusions.is_empty() {
         output::info("no exclusions recorded by tmignore");
         return Ok(());
@@ -95,7 +185,7 @@ fn cmd_list() -> Result<()> {
         } else {
             style("?").yellow()
         };
-        println!(
+        output::line(format!(
             "  {} {} {}",
             marker,
             style(path.display()).bold(),
@@ -105,12 +195,12 @@ fn cmd_list() -> Result<()> {
                 record.added_at.format("%Y-%m-%d %H:%M")
             ))
             .dim()
-        );
+        ));
     }
     Ok(())
 }
 
-fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
+fn cmd_reset(args: &cli::ResetArgs) -> Result<()> {
     let mut state = state::State::load()?;
     if state.exclusions.is_empty() {
         output::info("no exclusions recorded by tmignore");
@@ -157,11 +247,11 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
 
         if args.dry_run {
             would_remove += 1;
-            println!(
+            output::line(format!(
                 "  {} {}",
                 style("would remove").cyan(),
                 style(path.display()).bold()
-            );
+            ));
             continue;
         }
 
@@ -173,7 +263,7 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
             }
             Err(e) => {
                 failures += 1;
-                output::error(format!("{e}"));
+                output::error(format!("{e:#}"));
             }
         }
     }
@@ -182,17 +272,16 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
         state.save()?;
     }
 
-    println!();
+    output::blank();
     if args.dry_run {
         let mut msg = format!("dry-run: would remove {would_remove}, already gone {missing}");
         if failures > 0 {
-            msg.push_str(&format!(", errors {failures}"));
+            let _ = write!(msg, ", errors {failures}");
         }
         output::info(msg);
     } else {
         output::success(format!(
-            "removed {}, already gone {}, failed {}",
-            removed, missing, failures
+            "removed {removed}, already gone {missing}, failed {failures}"
         ));
     }
     Ok(())
@@ -200,9 +289,79 @@ fn cmd_reset(args: cli::ResetArgs) -> Result<()> {
 
 fn cmd_install(
     config: &config::Config,
-    args: cli::InstallArgs,
+    args: &cli::InstallArgs,
     config_path: Option<&std::path::Path>,
 ) -> Result<()> {
     let interval = args.interval.unwrap_or(config.service_interval_seconds);
     service::install(interval, config_path)
+}
+
+fn cmd_status(config: &config::Config) -> Result<()> {
+    let state = state::State::load()?;
+    let config_path = paths::config_file()?;
+    let agent_plist = service::plist_path()?;
+    if output::is_json() {
+        output::json_line(&json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "config_path": config_path,
+            "config_exists": config_path.exists(),
+            "state_path": paths::state_file()?,
+            "exclusions": state.exclusions.len(),
+            "last_scan": state.last_scan,
+            "interval_seconds": config.service_interval_seconds,
+            "launch_agent_installed": agent_plist.exists(),
+        }));
+        return Ok(());
+    }
+    output::info(format!("tmignore {}", env!("CARGO_PKG_VERSION")));
+    match &state.last_scan {
+        Some(last) => output::info(format!(
+            "last scan {} ({:.0}s): {} new ({}), {} already excluded ({}), {} failures",
+            last.finished_at
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M"),
+            last.duration_secs,
+            last.excluded_new,
+            output::format_bytes(last.bytes_new),
+            last.already_excluded,
+            output::format_bytes(last.bytes_already),
+            last.failures,
+        )),
+        None => output::info("no scan recorded yet"),
+    }
+    output::info(format!("{} exclusions recorded", state.exclusions.len()));
+    output::info(format!(
+        "LaunchAgent: {}",
+        if agent_plist.exists() {
+            "installed"
+        } else {
+            "not installed"
+        }
+    ));
+    output::dim(format!("config: {}", config_path.display()));
+    output::dim(format!("state:  {}", paths::state_file()?.display()));
+    Ok(())
+}
+
+fn cmd_config(cmd: &cli::ConfigCommand, config_path: Option<&std::path::Path>) -> Result<()> {
+    let path = match config_path {
+        Some(p) => p.to_path_buf(),
+        None => paths::config_file()?,
+    };
+    match cmd {
+        cli::ConfigCommand::Path => {
+            output::data(path.display().to_string());
+        }
+        cli::ConfigCommand::Show => {
+            let config = config::Config::load(Some(&path).filter(|p| p.exists()))?;
+            output::data(serde_json::to_string_pretty(&config)?);
+        }
+        cli::ConfigCommand::Set { key, value } => {
+            let value: serde_json::Value = serde_json::from_str(value)
+                .with_context(|| format!("value must be JSON, got `{value}`"))?;
+            config::set_key(&path, key, &value)?;
+            output::success(format!("{key} updated in {}", path.display()));
+        }
+    }
+    Ok(())
 }

@@ -30,7 +30,13 @@ On a developer's Mac these folders often outweigh everything else in the home fo
 
 ## Install
 
-1. Download the disk image from the [latest release](https://github.com/lagunovsky/tmignore/releases/latest), open it and drag TMIgnore to Applications.
+1. Install with [Homebrew](https://brew.sh), which also puts the `tmignore` command on your PATH:
+
+   ```bash
+   brew install --cask lagunovsky/apps/tmignore
+   ```
+
+   Or download the disk image from the [latest release](https://github.com/lagunovsky/tmignore/releases/latest), open it and drag TMIgnore to Applications.
 2. Open it — the icon appears in the menu bar and the first scan starts.
 3. Click the icon and choose **Allow Full Disk Access…**, then turn TMIgnore on in System Settings. Without it macOS asks separately for Desktop, Documents and other protected folders, or keeps the scan out of them.
 
@@ -64,7 +70,7 @@ TMIgnore's exclusions stay in place after the app is gone. To remove them first,
 /Applications/TMIgnore.app/Contents/Helpers/tmignore reset
 ```
 
-Then quit TMIgnore, move it to the Trash, and delete `~/.config/tmignore`.
+Then quit TMIgnore, move it to the Trash, and delete `~/.config/tmignore`. With Homebrew, `brew uninstall --zap --cask tmignore` does all three.
 
 ## Learn more
 

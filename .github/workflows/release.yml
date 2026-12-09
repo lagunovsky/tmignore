@@ -10,6 +10,8 @@ permissions:
 jobs:
   release:
     runs-on: macos-latest
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,6 +71,27 @@ jobs:
             --title "TMIgnore $VERSION" \
             --notes-file dist/notes.md \
             --verify-tag
+
+      - name: Update Homebrew cask
+        # Needs HOMEBREW_TAP_TOKEN: a token that may push to lagunovsky/homebrew-apps.
+        # Without it the release still goes out and the cask stays behind.
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ env.HOMEBREW_TAP_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHA256="$(shasum -a 256 "dist/TMIgnore-$VERSION.dmg" | cut -d ' ' -f 1)"
+          gh auth setup-git
+          git clone --depth 1 https://github.com/lagunovsky/homebrew-apps.git "$RUNNER_TEMP/tap"
+          cd "$RUNNER_TEMP/tap"
+          sed -i '' -E \
+            -e "s/^  version \".*\"$/  version \"$VERSION\"/" \
+            -e "s/^  sha256 .*$/  sha256 \"$SHA256\"/" \
+            Casks/tmignore.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "tmignore $VERSION"
+          git push
 
       - name: Clean up
         if: always()

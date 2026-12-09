@@ -88,7 +88,7 @@ Every exclusion TMIgnore makes is recorded in `~/.config/tmignore/state.json`. *
 
 ## Scheduling
 
-A scan runs when the interval chosen in the panel (stored as `service_interval_seconds` in `config.toml`) has passed since the last finished scan. The app checks once a minute and after the Mac wakes. Scans started on a schedule run at a lower priority than one you start with a right-click, so they stay out of the way.
+A scan runs when the interval chosen in the panel (stored as `service_interval_seconds` in `config.toml`) has passed since the last finished scan. The app checks once a minute and after the Mac wakes. Scans started on a schedule stay out of the way: they run at utility priority, which macOS puts behind anything interactive and whose disk reads it throttles, on two threads, so a scan takes at most about two cores. A scan you start yourself, with a right-click or the button in the panel, runs at full priority on every core. Start one while a scheduled scan runs (the button shows a hare then) and the scheduled one stops and a full speed scan takes its place; folders already excluded stay excluded.
 
 The last scan is recorded in `state.json`, so a scan run from the terminal counts too. Scans take a lock (`~/.config/tmignore/scan.lock`), so two never run at once: a scan that finds one already running stops, and the app tries again ten minutes later.
 

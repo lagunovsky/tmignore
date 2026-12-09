@@ -17,18 +17,20 @@ enum Format {
         return formatter.localizedString(for: date, relativeTo: now)
     }
 
-    /// "Scanning… 120,431 folders", "Checking 12 of 198".
-    static func progress(_ progress: ScanProgress?) -> String {
-        guard let progress else { return "Scanning…" }
+    /// "Scanning… 120,431 folders", "Checking 12 of 198"; a scheduled scan says
+    /// it runs in the background.
+    static func progress(_ progress: ScanProgress?, background: Bool = false) -> String {
+        let scanning = background ? "Scanning in background…" : "Scanning…"
+        guard let progress else { return scanning }
         switch progress.phase {
         case "index":
             return "Looking for .tmignore files…"
         case "scan":
-            return "Scanning… \(count(progress.done)) folders"
+            return "\(scanning) \(count(progress.done)) folders"
         case "check":
             return "Checking \(count(progress.done)) of \(count(progress.total))"
         default:
-            return "Scanning…"
+            return scanning
         }
     }
 }

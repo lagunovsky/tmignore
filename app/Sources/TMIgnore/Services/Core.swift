@@ -1,9 +1,11 @@
 import Foundation
-import os.log
+import os
 
 enum CoreError: LocalizedError {
     case missingBinary
     case busy
+    /// The scan was stopped with `cancelScan()`.
+    case cancelled
     case failed(String)
     case badOutput(String)
 
@@ -11,10 +13,24 @@ enum CoreError: LocalizedError {
         switch self {
         case .missingBinary: return "The tmignore command-line tool is missing from the app bundle."
         case .busy: return "Another scan is already running."
+        case .cancelled: return "The scan was stopped."
         case .failed(let message): return message
         case .badOutput(let message): return "Unexpected output from tmignore: \(message)"
         }
     }
+}
+
+/// How hard a scan may work.
+enum ScanPriority {
+    /// Started on the schedule: utility QoS, which macOS runs behind anything
+    /// interactive with throttled disk I/O, on two worker threads, so a scan
+    /// takes at most about two cores however many the Mac has.
+    case scheduled
+    /// Started by the user, who waits for it: every core, at full priority.
+    case manual
+
+    var qos: QualityOfService { self == .manual ? .userInitiated : .utility }
+    var extraArguments: [String] { self == .manual ? [] : ["--workers", "2"] }
 }
 
 /// Runs the bundled Rust CLI. All scanning and exclusion logic lives there;
@@ -27,6 +43,9 @@ final class Core: Sendable {
 
     private let logger = Logger(subsystem: "com.lagunovsky.tmignore", category: "Core")
     let executableURL: URL?
+    /// The scan in progress, so it can be stopped. Process is not Sendable, but
+    /// is only touched under the lock.
+    private let runningScan = OSAllocatedUnfairLock<Process?>(uncheckedState: nil)
 
     private init() {
         executableURL = Self.locateExecutable()
@@ -85,10 +104,12 @@ final class Core: Sendable {
 
     /// Runs `tmignore scan --json`, reporting progress events as they arrive.
     func scan(
-        qos: QualityOfService,
+        priority: ScanPriority,
         onProgress: @escaping @Sendable (ScanProgress) -> Void
     ) async throws -> ScanResult {
-        let launched = try launch(["scan", "--json"], qos: qos)
+        let launched = try launch(["scan", "--json"] + priority.extraArguments, qos: priority.qos)
+        runningScan.withLockUnchecked { $0 = launched.process }
+        defer { runningScan.withLockUnchecked { $0 = nil } }
 
         var result: ScanResult?
         for try await line in launched.stdout.bytes.lines {
@@ -109,10 +130,19 @@ final class Core: Sendable {
         return result
     }
 
+    /// Stops the scan in progress, if any; its `scan` call throws `.cancelled`.
+    /// Folders it has excluded so far stay excluded.
+    func cancelScan() {
+        runningScan.withLockUnchecked { process in
+            if let process, process.isRunning { process.terminate() }
+        }
+    }
+
     // MARK: - Process plumbing
 
     /// A started CLI process.
     private struct Launched {
+        let process: Process
         let stdout: FileHandle
         let errors: StderrCollector
         let finished: Task<Int32, Never>
@@ -140,6 +170,7 @@ final class Core: Sendable {
         process.standardInput = FileHandle.nullDevice
 
         let launched = Launched(
+            process: process,
             stdout: stdout.fileHandleForReading,
             errors: StderrCollector(stderr.fileHandleForReading),
             finished: Self.termination(of: process)
@@ -152,6 +183,7 @@ final class Core: Sendable {
     private func finish(_ launched: Launched, command: String) async throws {
         let status = await launched.finished.value
         let message = launched.errors.finish()
+        if launched.process.terminationReason == .uncaughtSignal { throw CoreError.cancelled }
         if status == Self.exitBusy { throw CoreError.busy }
         guard status == 0 else {
             let text = Self.lastLine(of: message) ?? "tmignore \(command) failed (exit code \(status))."

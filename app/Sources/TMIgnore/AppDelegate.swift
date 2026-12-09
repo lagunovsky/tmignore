@@ -74,7 +74,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         let image = model.isScanning ? StatusIcon.scanning : StatusIcon.idle
         button.image = image
-        button.toolTip = model.isScanning ? Format.progress(model.progress) : "TMIgnore"
+        button.toolTip =
+            model.isScanning ? Format.progress(model.progress, background: model.isBackgroundScan) : "TMIgnore"
 
         dotOverlayView?.removeFromSuperview()
         dotOverlayView = nil

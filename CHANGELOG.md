@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added: TMIgnore, a menu bar app around the scanner. It scans on a schedule from every hour to every day, shows the last scan and how much is excluded, lists the excluded folders, checks Full Disk Access, and updates itself. On first launch it replaces the LaunchAgent from `tmignore install`
+- Added: scheduled scans run at low priority on two threads, so they stay out of the way; a scan you start yourself uses every core, and starting one during a scheduled scan restarts it at full speed
 - Added: folders that their tool marked with a `CACHEDIR.TAG` (Cargo, Gradle, uv, pytest and others) are excluded
 - Added: more build folders: `.angular`, `.cxx`, `.kotlin`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.zig-cache`, `zig-out`, and `.gradle` next to a Gradle settings file
 - Added: more caches: `~/.cache`, rustup toolchains, Gradle's daemon, native libraries and wrapper distributions, Node versions from fnm and nvm, Xcode DerivedData and iOS DeviceSupport, Docker Scout

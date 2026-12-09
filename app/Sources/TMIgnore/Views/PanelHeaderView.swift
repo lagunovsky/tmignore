@@ -1,6 +1,8 @@
 import AppKit
 
-/// Title, a status line, and the Scan Now button (a spinner while scanning).
+/// Title, a status line, and the Scan Now button. A spinner takes its place while
+/// a scan runs; a scheduled, low priority scan keeps a button that restarts it at
+/// full speed.
 final class PanelHeaderView: NSView {
     static let height: CGFloat = 52
 
@@ -74,7 +76,7 @@ final class PanelHeaderView: NSView {
     func update(from model: AppModel) {
         var tooltip: String?
         if model.isScanning {
-            subtitle.stringValue = Format.progress(model.progress)
+            subtitle.stringValue = Format.progress(model.progress, background: model.isBackgroundScan)
         } else if let error = model.lastError {
             subtitle.stringValue = "Error: \(error)"
             tooltip = error
@@ -85,8 +87,15 @@ final class PanelHeaderView: NSView {
         }
         subtitle.toolTip = tooltip
 
-        scanButton.isHidden = model.isScanning
-        if model.isScanning {
+        let fullSpeed = model.isBackgroundScan
+        scanButton.image = NSImage(
+            systemSymbolName: fullSpeed ? "hare" : "arrow.clockwise",
+            accessibilityDescription: fullSpeed ? "Scan at Full Speed" : "Scan Now"
+        )?
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        scanButton.toolTip = fullSpeed ? "Scan at full speed" : "Scan Now"
+        scanButton.isHidden = model.isScanning && !fullSpeed
+        if model.isScanning && !fullSpeed {
             spinner.startAnimation(nil)
         } else {
             spinner.stopAnimation(nil)

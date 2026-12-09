@@ -12,6 +12,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var status: CoreStatus?
     @Published private(set) var config: EffectiveConfig?
     @Published private(set) var isScanning = false
+    /// Whether the scan in progress was started on the schedule, at low priority.
+    @Published private(set) var isBackgroundScan = false
+    /// Set when the user asks for a scan while a scheduled one runs: that one is
+    /// stopped and a full speed scan starts in its place.
+    private var restartAtFullSpeed = false
     @Published private(set) var progress: ScanProgress?
     @Published private(set) var lastError: String?
     @Published private(set) var hasFullDiskAccess = FullDiskAccess.isGranted
@@ -98,19 +103,26 @@ final class AppModel: ObservableObject {
     }
 
     func scanNow() {
-        guard !isScanning else { return }
+        if isScanning {
+            guard isBackgroundScan, !restartAtFullSpeed else { return }
+            logger.info("Restarting the scheduled scan at full speed")
+            restartAtFullSpeed = true
+            Core.shared.cancelScan()
+            return
+        }
         retryAfter = nil
         Task { await scan(manual: true) }
     }
 
     private func scan(manual: Bool) async {
         isScanning = true
+        isBackgroundScan = !manual
         progress = nil
         lastError = nil
         // swiftlint:disable:next public_log_value - which trigger started the scan, not user data
         logger.info("Scan started (\(manual ? "manual" : "scheduled", privacy: .public))")
         do {
-            let result = try await Core.shared.scan(qos: manual ? .userInitiated : .utility) { progress in
+            let result = try await Core.shared.scan(priority: manual ? .manual : .scheduled) { progress in
                 Task { @MainActor in
                     let model = Self.shared
                     guard model.isScanning else { return }
@@ -121,6 +133,8 @@ final class AppModel: ObservableObject {
             logger.info(
                 "Scan finished: \(result.excluded.count) new, \(result.alreadyExcluded) already, \(result.failures.count) failures"
             )
+        } catch CoreError.cancelled {
+            logger.info("Scan stopped")
         } catch CoreError.busy {
             // The CLI or an old LaunchAgent is scanning; its result lands in state.json
             retryAfter = Date().addingTimeInterval(10 * 60)
@@ -130,7 +144,13 @@ final class AppModel: ObservableObject {
             logger.error("Scan failed: \(error.localizedDescription)")
         }
         isScanning = false
+        isBackgroundScan = false
         progress = nil
+        if restartAtFullSpeed {
+            restartAtFullSpeed = false
+            await scan(manual: true)
+            return
+        }
         await refresh()
     }
 

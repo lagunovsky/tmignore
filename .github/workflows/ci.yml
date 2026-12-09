@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache pinned tools
+        uses: actions/cache@v6
+        with:
+          path: bin/tools
+          key: tools-${{ runner.os }}-${{ hashFiles('Makefile') }}
+
+      # Lint (clippy, cargo-deny/machete/modernize, swift-format, SwiftLint, jscpd) and tests;
+      # the tool versions are pinned in the Makefile.
+      - name: Check
+        run: make check
+
+      - name: Build the app (universal)
+        working-directory: app
+        run: swift build -c release --arch arm64 --arch x86_64

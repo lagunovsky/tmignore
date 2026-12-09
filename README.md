@@ -1,151 +1,77 @@
-# tmignore
+<p align="center">
+  <img src="app/Sources/TMIgnore/Resources/AppIcon-master.png" width="80" height="80" alt="TMIgnore icon">
+</p>
 
-Exclude development dependency directories and package-manager caches from
-Time Machine backups on macOS. Faster, cheaper backups without losing any
-recoverable data — everything `tmignore` excludes can be recreated by running
-the corresponding install/build command.
+<h1 align="center">TMIgnore</h1>
 
-## What it does
+<p align="center">Keep dependency folders and caches out of Time Machine.</p>
 
-On each run `tmignore`:
+<p align="center">
+  <a href="https://github.com/lagunovsky/tmignore/releases/latest"><img src="https://img.shields.io/github/v/release/lagunovsky/tmignore" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lagunovsky/tmignore" alt="MIT license"></a>
+</p>
 
-1. Walks your home directory (or configured scan paths) in parallel.
-2. Finds dependency directories (`node_modules`, `target`, `.venv`, `vendor`,
-   …) but **only** when a matching sentinel file (`package.json`,
-   `Cargo.toml`, `pyproject.toml`, …) is present next to them — so it won't
-   touch a random directory happening to be named `target`.
-3. Adds a fixed list of package-manager cache paths (`~/.npm`,
-   `~/.cargo/registry`, `~/Library/Caches/pip`, IDE extensions, etc.) that
-   are always safe to skip.
-4. Honours `.tmignore` files anywhere in the tree (gitignore syntax, `!`
-   for whitelisting), plus any external ignore files you configure.
-5. Writes the Time Machine exclusion xattr on each match and records it in
-   `state.json` so you can list or revert later.
+<img src="docs/images/panel.png" align="right" width="260" alt="TMIgnore menu bar panel">
 
-Exclusions are set by writing the
-`com.apple.metadata:com_apple_backup_excludeItem` xattr directly — the same
-thing `tmutil addexclusion` does internally, but without the ~10-second
-per-call backupd round-trip. Functionally identical; Time Machine picks it
-up on the next backup pass.
+TMIgnore is a menu bar app that keeps Time Machine from backing up what you can download or build again: `node_modules`, `target`, `.venv`, Gradle and Xcode build output, package-manager caches, toolchains.
+
+On a developer's Mac these folders often outweigh everything else in the home folder, and they change all the time, so every hourly backup copies gigabytes that `npm install` or `cargo build` would recreate anyway. TMIgnore finds them and marks them excluded, the same way `tmutil addexclusion` does, and keeps doing it as new projects appear.
+
+- **Only what's reproducible** — a `node_modules` is excluded only next to a `package.json`, a `target` only next to a `Cargo.toml`, so a folder that merely has the same name stays in the backup
+- **Caches** — npm, Cargo, Go, pip, uv, Gradle, Maven, CocoaPods, rustup, Xcode DerivedData and more, plus any folder its tool tagged as a cache (`CACHEDIR.TAG`)
+- **Your rules** — `.tmignore` files with `.gitignore` syntax, optionally your `.gitignore` files too, and extra folders in a config file
+- **On a schedule** — scans every hour to every day, starting at login
+- **Fast** — the scanner is written in Rust and walks the home folder in parallel
+- **Reversible** — every exclusion is recorded and can be listed or undone
+- **Command line** — the same scanner as a `tmignore` command, for scripts and terminals
+
+<br clear="right">
 
 ## Install
 
-```sh
-# build and install to ~/.cargo/bin
-cargo install --path .
+1. Download the disk image from the [latest release](https://github.com/lagunovsky/tmignore/releases/latest), open it and drag TMIgnore to Applications.
+2. Open it — the icon appears in the menu bar and the first scan starts.
+3. Click the icon and choose **Allow Full Disk Access…**, then turn TMIgnore on in System Settings. Without it macOS asks separately for Desktop, Documents and other protected folders, or keeps the scan out of them.
 
-# or build a release binary in-place
-cargo build --release
-# → target/release/tmignore
-```
-
-Requires Rust 1.88+ (edition 2024, let-chains).
+Requires macOS 13 Ventura or later.
 
 ## Usage
 
-```sh
-tmignore scan                     # scan and apply exclusions
-tmignore scan --dry-run -v        # preview with sizes, don't change anything
-tmignore scan --scan-path ~/code  # limit scan to one directory
-tmignore list                     # show exclusions tmignore has made
-tmignore reset                    # remove all tmignore exclusions
-tmignore install                  # install as a LaunchAgent (every 6h)
-tmignore uninstall                # remove the LaunchAgent
+| Action | Result |
+|---|---|
+| Click | Open the panel: last and next scan, what's excluded, settings |
+| Click **Excluded** in the panel | List every folder TMIgnore has excluded |
+| Right-click | Scan now |
+| Option-click | Panel with **Show State File** |
+
+A red dot on the icon means Full Disk Access is missing or the last scan failed.
+
+To keep something else out of backups, put a `.tmignore` file next to it:
+
+```gitignore
+# ~/projects/renders/.tmignore
+out/
+*.mov
+!final.mov
 ```
 
-Common flags:
+## Uninstall
 
-- `--dry-run` — show what would be excluded; don't write any exclusions or state
-- `-v / --verbose` — include `already excluded` rows and diagnostics
-- `--scan-path PATH` — override scan roots (repeatable)
-- `--exclude-path PATH` — skip these paths (repeatable)
-- `--local-ignore NAME` — honour local files with this name as
-  gitignore-style rules (e.g. `--local-ignore .gitignore`, repeatable)
-- `--global-ignore PATH` — additional global ignore files (repeatable)
-- `--config PATH` — override config file location
-- `--workers N` — thread count for the walk (default: num_cpus)
+TMIgnore's exclusions stay in place after the app is gone. To remove them first, run:
 
-## Config
-
-Optional, at `~/.config/tmignore/config.toml`:
-
-```toml
-# Where to scan (default: $HOME)
-scan_paths = ["~"]
-
-# Directories skipped during walk (defaults include .Trash, Library,
-# Applications, Downloads, Music, Pictures)
-exclude_paths = ["~/archive"]
-
-# Extra sentinel rules, on top of the built-in list
-[[known_patterns]]
-directory = "build"
-sentinel  = "CMakeLists.txt"
-
-# Extra cache paths (excluded unconditionally)
-cache_paths = ["~/work/big-shared-cache"]
-
-# Disable specific paths from the built-in cache list
-disabled_cache_paths = ["~/.cocoapods/repos"]
-
-# Local ignore filenames to read during scan (gitignore syntax)
-local_ignore_files = [".gitignore", ".dockerignore"]
-
-# Global ignore files (gitignore syntax)
-global_ignore_files = ["~/.config/git/ignore"]
-
-# Walker threads (0 = auto)
-workers = 0
-
-# Service interval for `install` (default 21600 = 6 hours)
-service_interval_seconds = 21600
+```bash
+/Applications/TMIgnore.app/Contents/Helpers/tmignore reset
 ```
 
-## .tmignore
+Then quit TMIgnore, move it to the Trash, and delete `~/.config/tmignore`.
 
-Drop a `.tmignore` file anywhere in the scanned tree. Syntax is the same as
-`.gitignore`. Patterns mean *exclude from Time Machine*; `!` patterns mean
-*don't exclude, even if another rule says to*.
+## Learn more
 
-```
-# ~/projects/.tmignore
-big_generated_dir/
-dataset-cache/
-
-# but keep this one
-!dataset-cache/important/
-```
-
-## Rule priority
-
-When multiple rules apply to the same path:
-
-1. **`.tmignore`** — highest priority. A `!` whitelist here overrides
-   everything else.
-2. **External local ignore files** (`--local-ignore`).
-3. **Global ignore files** (`--global-ignore` / config).
-4. **Sentinel pairs** (built-in + config).
-5. **Cache paths** — unconditional; applied separately from the walk.
-
-## Output
-
-```
-  [cache]               would exclude        521.1 MB  /Users/me/.antigravity/extensions
-  [cache]               would exclude         34.5 MB  /Users/me/.bun/install/cache
-  [package.json]        would exclude          7.1 MB  /Users/me/code/proj/node_modules
-  [.tmignore]           would exclude          200 MB  /Users/me/work/dataset-cache
-  [cache]               already excluded     165.7 MB  /Users/me/Library/Caches/go-build
-
-→ dry-run: would exclude 16 (3.07 GB), already excluded 6 (995.2 MB)
-```
-
-## Files
-
-- `~/.config/tmignore/config.toml` — config (optional)
-- `~/.config/tmignore/state.json` — record of exclusions `tmignore` made;
-  used by `list` and `reset`
-- `~/Library/LaunchAgents/com.tmignore.agent.plist` — created by `install`
+- [How it works](docs/how-it-works.md) — what gets excluded and why, rules, scheduling, Full Disk Access
+- [Command line and configuration](docs/command-line.md) — the `tmignore` command, `config.toml`, `.tmignore`
+- [Development](docs/development.md) — building, checks, releasing
 
 ## License
 
-MIT
+[MIT](LICENSE)

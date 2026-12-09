@@ -1,0 +1,9 @@
+{
+  "format": ["rust"],
+  "minTokens": 50,
+  "minLines": 5,
+  "ignore": ["**/target/**", "**/tests.rs", "**/tests/**", "app/**", "bin/**", "__reference/**"],
+  "exitCode": 1,
+  "reporters": ["ai"],
+  "noTips": true
+}

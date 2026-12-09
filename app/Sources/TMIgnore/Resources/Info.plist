@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.lagunovsky.tmignore</string>
+    <key>CFBundleName</key>
+    <string>TMIgnore</string>
+    <key>CFBundleDisplayName</key>
+    <string>TMIgnore</string>
+    <key>CFBundleExecutable</key>
+    <string>TMIgnore</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 Ivan Lagunovsky. MIT License.</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>SUFeedURL</key>
+    <string>https://github.com/lagunovsky/tmignore/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>TyWmw0YQSTcESnSh/VFrmpL0pmqybGP2YnI/i1Psni0=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+</dict>
+</plist>

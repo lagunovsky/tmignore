@@ -1,0 +1,244 @@
+import Foundation
+import os.log
+
+enum CoreError: LocalizedError {
+    case missingBinary
+    case busy
+    case failed(String)
+    case badOutput(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingBinary: return "The tmignore command-line tool is missing from the app bundle."
+        case .busy: return "Another scan is already running."
+        case .failed(let message): return message
+        case .badOutput(let message): return "Unexpected output from tmignore: \(message)"
+        }
+    }
+}
+
+/// Runs the bundled Rust CLI. All scanning and exclusion logic lives there;
+/// the app only schedules runs and shows their results.
+final class Core: Sendable {
+    static let shared = Core()
+
+    /// The CLI exits with EX_TEMPFAIL when another scan holds the lock.
+    private static let exitBusy: Int32 = 75
+
+    private let logger = Logger(subsystem: "com.lagunovsky.tmignore", category: "Core")
+    let executableURL: URL?
+
+    private init() {
+        executableURL = Self.locateExecutable()
+        if let url = executableURL {
+            logger.info("Using CLI at \(url.path)")
+        } else {
+            logger.error("tmignore CLI not found")
+        }
+    }
+
+    /// `Contents/Helpers/tmignore` in the bundle. A bare `swift run` has no
+    /// bundle, so development builds may point elsewhere with TMIGNORE_CLI.
+    private static func locateExecutable() -> URL? {
+        let fileManager = FileManager.default
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tmignore")
+        if fileManager.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+        if let override = ProcessInfo.processInfo.environment["TMIGNORE_CLI"],
+            fileManager.isExecutableFile(atPath: override)
+        {
+            return URL(fileURLWithPath: override)
+        }
+        return nil
+    }
+
+    // MARK: - Commands
+
+    func status() async throws -> CoreStatus {
+        try decode(CoreStatus.self, from: try await run(["status", "--json"]))
+    }
+
+    func effectiveConfig() async throws -> EffectiveConfig {
+        try decode(EffectiveConfig.self, from: try await run(["config", "show"]))
+    }
+
+    func list() async throws -> [ExclusionItem] {
+        try decode([ExclusionItem].self, from: try await run(["list", "--json"], qos: .utility))
+    }
+
+    func configPath() async throws -> String {
+        let data = try await run(["config", "path"])
+        return (String(bytes: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// `value` is JSON, e.g. `3600` or `[".gitignore"]`.
+    func setConfig(_ key: String, json value: String) async throws {
+        _ = try await run(["config", "set", key, value])
+    }
+
+    /// Removes the LaunchAgent older setups installed with `tmignore install`;
+    /// the app schedules scans itself.
+    func uninstallLaunchAgent() async throws {
+        _ = try await run(["uninstall"])
+    }
+
+    /// Runs `tmignore scan --json`, reporting progress events as they arrive.
+    func scan(
+        qos: QualityOfService,
+        onProgress: @escaping @Sendable (ScanProgress) -> Void
+    ) async throws -> ScanResult {
+        let launched = try launch(["scan", "--json"], qos: qos)
+
+        var result: ScanResult?
+        for try await line in launched.stdout.bytes.lines {
+            let data = Data(line.utf8)
+            guard let event = try? JSONDecoder.core.decode(ScanEvent.self, from: data) else { continue }
+            switch event.event {
+            case "progress":
+                onProgress(ScanProgress(phase: event.phase ?? "", done: event.done ?? 0, total: event.total ?? 0))
+            case "done":
+                result = try decode(ScanResult.self, from: data)
+            default:
+                break
+            }
+        }
+
+        try await finish(launched, command: "scan")
+        guard let result else { throw CoreError.badOutput("no result") }
+        return result
+    }
+
+    // MARK: - Process plumbing
+
+    /// A started CLI process.
+    private struct Launched {
+        let stdout: FileHandle
+        let errors: StderrCollector
+        let finished: Task<Int32, Never>
+    }
+
+    /// One NDJSON line of `scan --json`.
+    private struct ScanEvent: Decodable {
+        let event: String
+        let phase: String?
+        let done: UInt64?
+        let total: UInt64?
+    }
+
+    private func launch(_ arguments: [String], qos: QualityOfService) throws -> Launched {
+        guard let executableURL else { throw CoreError.missingBinary }
+
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.qualityOfService = qos
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        process.standardInput = FileHandle.nullDevice
+
+        let launched = Launched(
+            stdout: stdout.fileHandleForReading,
+            errors: StderrCollector(stderr.fileHandleForReading),
+            finished: Self.termination(of: process)
+        )
+        try process.run()
+        return launched
+    }
+
+    /// Waits for the process to exit and turns a failure into an error.
+    private func finish(_ launched: Launched, command: String) async throws {
+        let status = await launched.finished.value
+        let message = launched.errors.finish()
+        if status == Self.exitBusy { throw CoreError.busy }
+        guard status == 0 else {
+            let text = Self.lastLine(of: message) ?? "tmignore \(command) failed (exit code \(status))."
+            // swiftlint:disable:next public_log_value - the command name is an operation, not user data
+            logger.error("tmignore \(command, privacy: .public) failed: \(text)")
+            throw CoreError.failed(text)
+        }
+    }
+
+    private func run(_ arguments: [String], qos: QualityOfService = .userInitiated) async throws -> Data {
+        let launched = try launch(arguments, qos: qos)
+        // Read until EOF before waiting, or a large `list` fills the pipe and stalls
+        let stdout = launched.stdout
+        let output = try await Task.detached(priority: .userInitiated) {
+            try stdout.readToEnd() ?? Data()
+        }.value
+        try await finish(launched, command: arguments.first ?? "")
+        return output
+    }
+
+    private static func termination(of process: Process) -> Task<Int32, Never> {
+        let stream = AsyncStream<Int32> { continuation in
+            process.terminationHandler = { process in
+                continuation.yield(process.terminationStatus)
+                continuation.finish()
+            }
+        }
+        return Task {
+            for await status in stream { return status }
+            return -1
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder.core.decode(type, from: data)
+        } catch {
+            // swiftlint:disable:next public_log_value - a type name, not user data
+            logger.error("Decoding \(String(describing: type), privacy: .public) failed: \(error)")
+            throw CoreError.badOutput(String(describing: error))
+        }
+    }
+
+    /// The CLI prints `✗ message`; keep the last one without the marker.
+    private static func lastLine(of text: String) -> String? {
+        let line =
+            text
+            .split(whereSeparator: \.isNewline)
+            .last
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        guard var line, !line.isEmpty else { return nil }
+        if line.hasPrefix("✗ ") { line.removeFirst(2) }
+        return line
+    }
+}
+
+/// Drains stderr on its own so a chatty run can't block on a full pipe.
+/// Sendable because `data` is only touched under `lock` and `handle` never changes.
+private final class StderrCollector: @unchecked Sendable {  // swiftlint:disable:this unchecked_isolation
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var data = Data()
+    /// Stderr lists every failed path; keep the tail, which has the summary.
+    private let limit = 64 * 1024
+
+    init(_ handle: FileHandle) {
+        self.handle = handle
+        handle.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard let self, !chunk.isEmpty else { return }
+            self.lock.lock()
+            self.data.append(chunk)
+            if self.data.count > self.limit {
+                self.data.removeFirst(self.data.count - self.limit)
+            }
+            self.lock.unlock()
+        }
+    }
+
+    func finish() -> String {
+        handle.readabilityHandler = nil
+        let rest = (try? handle.readToEnd()) ?? Data()
+        lock.lock()
+        defer { lock.unlock() }
+        data.append(rest)
+        // Strip ANSI colors in case the CLI decided stderr is a terminal
+        let text = String(bytes: data, encoding: .utf8) ?? ""
+        return text.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+    }
+}

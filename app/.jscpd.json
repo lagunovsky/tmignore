@@ -1,0 +1,11 @@
+{
+  "format": ["swift"],
+  "minTokens": 70,
+  "minLines": 6,
+  "similarity": 0.9,
+  "minNodes": 40,
+  "ignore": ["**/.build/**", "**/DerivedData/**"],
+  "exitCode": 1,
+  "reporters": ["ai"],
+  "noTips": true
+}

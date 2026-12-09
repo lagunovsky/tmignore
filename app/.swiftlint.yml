@@ -1,0 +1,144 @@
+# SwiftLint owns meaning; swift-format (.swift-format) owns layout. A rule that only restates the
+# formatter is disabled here, so the two never argue over the same whitespace.
+included:
+  - Sources
+excluded:
+  - "**/.build"
+strict: true
+allow_zero_lintable_files: true
+reporter: xcode
+
+disabled_rules:
+  - trailing_comma
+  - opening_brace
+  - closing_brace
+  - colon
+  - comma
+  - vertical_whitespace
+  - trailing_whitespace
+  - leading_whitespace
+  - return_arrow_whitespace
+  - function_name_whitespace
+  - statement_position
+  - todo
+
+opt_in_rules:
+  # safety
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - discouraged_optional_boolean
+  - discouraged_optional_collection
+  - fatal_error_message
+  - unowned_variable_capture
+  - weak_delegate
+  # concurrency
+  - unhandled_throwing_task
+  - async_without_await
+  # SwiftUI and accessibility
+  - private_swiftui_state
+  - accessibility_label_for_image
+  - accessibility_trait_for_button
+  # idioms
+  - first_where
+  - last_where
+  - contains_over_filter_count
+  - contains_over_filter_is_empty
+  - contains_over_first_not_nil
+  - contains_over_range_nil_comparison
+  - empty_count
+  - empty_string
+  - sorted_first_last
+  - reduce_into
+  - prefer_key_path
+  - toggle_bool
+  - redundant_type_annotation
+  - prefer_self_in_static_references
+  - prefer_self_type_over_type_of_self
+  - static_operator
+  - yoda_condition
+  # hygiene
+  - unused_parameter
+  - unneeded_parentheses_in_closure_argument
+  - explicit_init
+  - private_over_fileprivate
+  - fallthrough
+  - closure_body_length
+  - enum_case_associated_values_count
+  - legacy_objc_type
+  - legacy_multiple
+  - discouraged_none_name
+  - discouraged_assert
+  - no_extension_access_modifier
+  - lower_acl_than_parent
+  - superfluous_else
+  - local_doc_comment
+
+# Run by `swiftlint analyze` over the log of a clean build: Periphery is archived, so dead code is
+# found here.
+analyzer_rules:
+  - unused_import
+  - unused_declaration
+  - capture_variable
+  - typesafe_array_init
+
+# An agent grows a file rather than splitting it; these limits are where a screen is split, not
+# numbers to raise.
+file_length:
+  warning: 400
+  error: 600
+  ignore_comment_only_lines: true
+type_body_length:
+  warning: 250
+  error: 350
+function_body_length:
+  warning: 40
+  error: 80
+closure_body_length:
+  warning: 30
+  error: 50
+cyclomatic_complexity:
+  warning: 10
+  error: 15
+  ignores_case_statements: true
+function_parameter_count:
+  warning: 5
+  error: 7
+nesting:
+  type_level: 2
+  function_level: 3
+# The formatter wraps at 120 but cannot break a string literal; this is the net above it.
+line_length:
+  warning: 140
+  error: 200
+  ignores_urls: true
+  ignores_comments: true
+  ignores_interpolated_strings: true
+large_tuple:
+  warning: 2
+  error: 3
+
+custom_rules:
+  no_print:
+    regex: '\b(print|debugPrint|dump|NSLog)\('
+    message: "Log through os.Logger, never print"
+    excluded_match_kinds: [comment, doccomment, string]
+    severity: error
+  unchecked_isolation:
+    regex: '@unchecked\s+Sendable|nonisolated\(unsafe\)|@preconcurrency'
+    message: "State the invariant that makes this safe: swiftlint:disable:next unchecked_isolation - <reason>"
+    excluded_match_kinds: [comment, doccomment, string]
+    severity: error
+  public_log_value:
+    regex: 'privacy:\s*\.public'
+    message: "A logged value stays private unless it is an id or an operation; justify with swiftlint:disable:next public_log_value - <reason>"
+    excluded_match_kinds: [comment, doccomment, string]
+    severity: error
+  tap_gesture_is_not_a_button:
+    regex: '\.onTapGesture\b'
+    message: "Use Button so VoiceOver and keyboard can reach it"
+    excluded_match_kinds: [comment, doccomment, string]
+    severity: error
+
+# Not taken from Vial: no_combine and no_dispatch (the app targets macOS 13, before @Observable, and
+# its AppKit panel binds through Combine), no_wall_clock, no_literal_style_in_features and
+# no_api_in_view (they encode Vial's module layout).

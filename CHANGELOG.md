@@ -1,63 +1,25 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## Unreleased
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+- Added: TMIgnore, a menu bar app around the scanner. It scans on a schedule from every hour to every day, shows the last scan and how much is excluded, lists the excluded folders, checks Full Disk Access, and updates itself. On first launch it replaces the LaunchAgent from `tmignore install`
+- Added: folders that their tool marked with a `CACHEDIR.TAG` (Cargo, Gradle, uv, pytest and others) are excluded
+- Added: more build folders: `.angular`, `.cxx`, `.kotlin`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.zig-cache`, `zig-out`, and `.gradle` next to a Gradle settings file
+- Added: more caches: `~/.cache`, rustup toolchains, Gradle's daemon, native libraries and wrapper distributions, Node versions from fnm and nvm, Xcode DerivedData and iOS DeviceSupport, Docker Scout
+- Added: `cache_paths` in the config accept wildcards such as `~/Library/Application Support/JetBrains/*/plugins`, for folders whose names change with versions
+- Added: `tmignore status`, `tmignore config set` (edits `config.toml` in place, keeping comments), `tmignore config show`, and `--json` output
+- Fixed: a LaunchAgent installed from a build folder stopped without a word once the folder was cleaned, and cleanup tools then deleted it as broken. `tmignore install` now refuses to run from a build folder
+- Fixed: a Go module cache outside `~/go` failed to exclude on every scan; it is now excluded as a whole
+- Fixed: `scan --scan-path` also excluded the built-in caches outside the given folder
+- Fixed: a relative `--scan-path` recorded relative paths, which `list` and `reset` couldn't find later
+- Fixed: two scans running at once could overwrite each other's records; the second one now stops
+- Fixed: the config example put `[[known_patterns]]` before other keys, which TOML then reads as part of that table and drops. The example is fixed, and an unknown key in the config is now an error
+- Fixed: an exclusion that failed didn't say why
+- Fixed: config and state now live in `~/.config/tmignore` as documented, not in `~/Library/Application Support/tmignore`; an existing folder moves on its own
+- Fixed: every scan rewrote the date each exclusion was added
+- Fixed: `reset` dropped the record of an exclusion it couldn't check
+- Fixed: global ignore files didn't apply to scan folders outside the home folder
 
-## [Unreleased]
+## 0.1.0 — 2026-04-21
 
-### Fixed
-
-- The exclusion xattr value was one byte short of the binary plist `tmutil
-  addexclusion` writes (Time Machine only checks xattr presence, so existing
-  exclusions still worked); it now matches byte-for-byte.
-- `scan` no longer rewrites `added_at` in `state.json` for already-excluded
-  paths on every run.
-- Config and state now actually live in `~/.config/tmignore`
-  (`$XDG_CONFIG_HOME`) as documented, instead of
-  `~/Library/Application Support/tmignore`; an existing directory is migrated
-  automatically.
-- New `state.json` files were written with `version: 0` instead of `1`.
-- `install` passes `--config` through to the LaunchAgent, escapes
-  plist-unsafe characters in paths, and reports sub-hour intervals correctly.
-- `reset` keeps a record (and reports an error) when the exclusion status
-  can't be checked, instead of silently dropping it; records for deleted
-  paths are still cleaned up.
-- Global ignore files now apply to scan paths outside `$HOME`.
-- The `workers` setting applies to the size/status checking stage, not just
-  the directory walk.
-- Verbose walk diagnostics no longer garble the progress spinner.
-
-## [0.1.0] - 2026-04-21
-
-Initial release.
-
-### Added
-
-- `scan` — parallel walk of configured paths with sentinel-based detection of
-  dependency directories (`node_modules`, `target`, `.venv`, `vendor`, …) and
-  a built-in list of package-manager cache paths (`~/.npm`, `~/.cargo/registry`,
-  `~/Library/Caches/*`, IDE extensions, …).
-- `.tmignore` support (gitignore syntax, `!` whitelists), plus configurable
-  external local ignore files (e.g. `.gitignore`, `.dockerignore`) and global
-  ignore files.
-- Rule priority: `.tmignore` > local external > global > sentinel > cache.
-- Direct `setxattr` of `com.apple.metadata:com_apple_backup_excludeItem` —
-  ~1000× faster than `tmutil addexclusion`, which goes through a ~10-second
-  XPC round-trip to `backupd` per call.
-- `list` — show exclusions recorded in `state.json`, with a live xattr check.
-- `reset` — remove all Time Machine exclusions created by tmignore
-  (supports `--dry-run`).
-- `install` / `uninstall` — LaunchAgent (`com.tmignore.agent`) that runs
-  `scan` on an interval (default 6 hours).
-- TOML config at `~/.config/tmignore/config.toml`: custom `scan_paths`,
-  `exclude_paths`, `known_patterns`, extra/disabled `cache_paths`, ignore-file
-  names, worker count, service interval.
-- CLI flags: `--dry-run`, `--verbose`, `--scan-path`, `--exclude-path`,
-  `--local-ignore`, `--global-ignore`, `--config`, `--workers`.
-- Aligned table output with per-path size (`du -sk`), coloured by reason.
-- Summary totals for new and already-excluded bytes.
-
-[Unreleased]: https://github.com/ivanlagunovsky/tmignore/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/ivanlagunovsky/tmignore/releases/tag/v0.1.0
+First release: the `tmignore` command-line tool.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — 2026-12-28
+
+- Added: exclude folders of your choice with + in the Excluded Folders window, or with `tmignore add`; − and `tmignore remove` put them back into backups
+- Added: new dependency folders and caches are excluded within a couple of minutes, between scans too: once a minute the app checks the folders macOS reports as changed. `tmignore check` does the same for folders you name
+- Added: more caches: PlatformIO packages and downloads, ESP-IDF and its toolchains in `~/.espressif`
+- Fixed: deleted folders stayed in the Excluded Folders list forever; a scan now removes them
+- Fixed: an open Excluded Folders window did not update after a scan
+
 ## 0.2.0 — 2026-12-09
 
 - Added: TMIgnore, a menu bar app around the scanner. It scans on a schedule from every hour to every day, shows the last scan and how much is excluded, lists the excluded folders, checks Full Disk Access, and updates itself. On first launch it replaces the LaunchAgent from `tmignore install`

@@ -1,6 +1,8 @@
+mod check;
 mod cli;
 mod config;
 mod ignore_layers;
+mod manual;
 mod output;
 mod paths;
 mod scanner;
@@ -10,6 +12,7 @@ mod state;
 mod tmutil;
 
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -20,6 +23,10 @@ use crate::cli::{Cli, Command};
 
 /// Exit code when another scan holds the lock (`EX_TEMPFAIL`).
 const EXIT_BUSY: i32 = 75;
+
+/// How long to wait for the scan lock when only a `check` may hold it, which
+/// takes a fraction of a second. A scan keeps it longer.
+const CHECK_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 struct Busy;
@@ -49,34 +56,83 @@ fn run() -> Result<()> {
 
     match &cli.command {
         Command::Scan(args) => cmd_scan(&load()?, cli.verbose, args),
+        Command::Check(args) => cmd_check(&load, args),
+        Command::Add(args) => manual::add(&args.folders, &config_path(&cli)?),
+        Command::Remove(args) => {
+            let _lock = acquire_scan_lock(CHECK_TIME)?;
+            manual::remove(&args.folders, &config_path(&cli)?)
+        }
         Command::List => cmd_list(),
         Command::Reset(args) => cmd_reset(args),
         Command::Install(args) => cmd_install(&load()?, args, cli.config.as_deref()),
         Command::Uninstall => service::uninstall(),
         Command::Status => cmd_status(&load()?),
-        Command::Config(cmd) => cmd_config(cmd, cli.config.as_deref()),
+        Command::Config(cmd) => cmd_config(cmd, &config_path(&cli)?),
+    }
+}
+
+/// The config file to edit: `--config`, or the default one.
+fn config_path(cli: &Cli) -> Result<std::path::PathBuf> {
+    match &cli.config {
+        Some(path) => Ok(path.clone()),
+        None => paths::config_file(),
     }
 }
 
 /// Held for the whole scan, so the `LaunchAgent`, the app and a manual run
-/// never write exclusions and state.json at the same time.
-fn acquire_scan_lock() -> Result<std::fs::File> {
-    let dir = paths::config_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("scan.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Busy.into()),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("failed to lock {}", path.display()))
+/// never write exclusions and state.json at the same time. Gives up once
+/// `patience` runs out.
+fn acquire_scan_lock(patience: Duration) -> Result<std::fs::File> {
+    let file = paths::open_lock_file("scan.lock")?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < patience => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(Busy.into()),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).context("failed to lock scan.lock");
+            }
         }
     }
+}
+
+fn cmd_check(load: &dyn Fn() -> Result<config::Config>, args: &cli::CheckArgs) -> Result<()> {
+    let folders = if args.folders.is_empty() {
+        paths::read_nul_separated(std::io::stdin().lock())?
+    } else {
+        scanner::absolutize(&args.folders)?
+    };
+    let _lock = acquire_scan_lock(Duration::ZERO)?;
+    // Read under the lock: `remove` holds it while it takes a folder off the list
+    let report = check::run(&load()?, &folders)?;
+
+    if output::is_json() {
+        let excluded: Vec<_> = report
+            .excluded
+            .iter()
+            .map(|(path, reason)| json!({"path": path, "reason": reason.short()}))
+            .collect();
+        output::json_line(&json!({
+            "excluded": excluded,
+            "failures": failures_json(&report.failures),
+        }));
+        return Ok(());
+    }
+    for (_, error) in &report.failures {
+        output::error(error);
+    }
+    output::success(format!("excluded {} new", report.excluded.len()));
+    Ok(())
+}
+
+fn failures_json(failures: &[(std::path::PathBuf, String)]) -> Vec<serde_json::Value> {
+    failures
+        .iter()
+        .map(|(path, error)| json!({"path": path, "error": error}))
+        .collect()
 }
 
 fn cmd_scan(config: &config::Config, verbose: bool, args: &cli::ScanArgs) -> Result<()> {
@@ -93,7 +149,7 @@ fn cmd_scan(config: &config::Config, verbose: bool, args: &cli::ScanArgs) -> Res
     let _lock = if opts.dry_run {
         None
     } else {
-        Some(acquire_scan_lock()?)
+        Some(acquire_scan_lock(CHECK_TIME)?)
     };
     let report = scanner::run_scan(config, &opts)?;
 
@@ -102,11 +158,6 @@ fn cmd_scan(config: &config::Config, verbose: bool, args: &cli::ScanArgs) -> Res
             .excluded
             .iter()
             .map(|(path, reason, size)| json!({"path": path, "reason": reason.short(), "bytes": size}))
-            .collect();
-        let failures: Vec<_> = report
-            .failures
-            .iter()
-            .map(|(path, error)| json!({"path": path, "error": error}))
             .collect();
         output::json_line(&json!({
             "event": "done",
@@ -117,7 +168,7 @@ fn cmd_scan(config: &config::Config, verbose: bool, args: &cli::ScanArgs) -> Res
             "bytes_new": report.total_bytes,
             "already_excluded": report.already_excluded,
             "bytes_already": report.total_already_bytes,
-            "failures": failures,
+            "failures": failures_json(&report.failures),
         }));
         return Ok(());
     }
@@ -201,6 +252,7 @@ fn cmd_list() -> Result<()> {
 }
 
 fn cmd_reset(args: &cli::ResetArgs) -> Result<()> {
+    let _lock = state::lock()?;
     let mut state = state::State::load()?;
     if state.exclusions.is_empty() {
         output::info("no exclusions recorded by tmignore");
@@ -343,23 +395,19 @@ fn cmd_status(config: &config::Config) -> Result<()> {
     Ok(())
 }
 
-fn cmd_config(cmd: &cli::ConfigCommand, config_path: Option<&std::path::Path>) -> Result<()> {
-    let path = match config_path {
-        Some(p) => p.to_path_buf(),
-        None => paths::config_file()?,
-    };
+fn cmd_config(cmd: &cli::ConfigCommand, path: &std::path::PathBuf) -> Result<()> {
     match cmd {
         cli::ConfigCommand::Path => {
             output::data(path.display().to_string());
         }
         cli::ConfigCommand::Show => {
-            let config = config::Config::load(Some(&path).filter(|p| p.exists()))?;
+            let config = config::Config::load(Some(path).filter(|p| p.exists()))?;
             output::data(serde_json::to_string_pretty(&config)?);
         }
         cli::ConfigCommand::Set { key, value } => {
             let value: serde_json::Value = serde_json::from_str(value)
                 .with_context(|| format!("value must be JSON, got `{value}`"))?;
-            config::set_key(&path, key, &value)?;
+            config::set_key(path, key, &value)?;
             output::success(format!("{key} updated in {}", path.display()));
         }
     }

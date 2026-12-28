@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 
+use crate::output::Reason;
 use crate::paths;
 
 /// tmignore state — the list of exclusions we applied via tmutil. Stored in
@@ -53,6 +54,22 @@ fn default_version() -> u32 {
 pub struct ExclusionRecord {
     pub added_at: DateTime<Utc>,
     pub reason: String,
+}
+
+/// Held around every load–change–save of state.json, so a folder added while a
+/// scan runs isn't lost when the scan writes its results. Waits for its turn.
+pub fn lock() -> Result<std::fs::File> {
+    let file = paths::open_lock_file("state.lock")?;
+    file.lock().context("failed to lock state.lock")?;
+    Ok(file)
+}
+
+/// Changes state.json in one step.
+pub fn update(change: impl FnOnce(&mut State)) -> Result<()> {
+    let _lock = lock()?;
+    let mut state = State::load()?;
+    change(&mut state);
+    state.save()
 }
 
 impl State {
@@ -105,5 +122,47 @@ impl State {
 
     pub fn remove(&mut self, path: &Path) -> Option<ExclusionRecord> {
         self.exclusions.remove(path)
+    }
+
+    /// Drops the records of folders that were deleted; the exclusion went with
+    /// them. Folders added by hand stay, so they can still be taken off the
+    /// list, and so do those on a disk that isn't connected.
+    pub fn forget_deleted(&mut self) {
+        let manual = Reason::Manual.short();
+        self.exclusions.retain(|path, record| {
+            record.reason == manual
+                || !matches!(path.try_exists(), Ok(false))
+                || on_missing_volume(path)
+        });
+    }
+}
+
+fn on_missing_volume(path: &Path) -> bool {
+    path.strip_prefix("/Volumes")
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .is_some_and(|volume| !Path::new("/Volumes").join(volume).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_deleted_folders_are_forgotten() {
+        let mut state = State::default();
+        let here = std::env::temp_dir();
+        let gone = here.join("tmignore-no-such-folder");
+        let gone_by_hand = here.join("tmignore-no-such-manual-folder");
+        let unplugged = PathBuf::from("/Volumes/tmignore no such disk/node_modules");
+        for path in [&here, &gone, &unplugged] {
+            state.add(path, Reason::Cache.short());
+        }
+        state.add(&gone_by_hand, Reason::Manual.short());
+
+        state.forget_deleted();
+        let left: Vec<_> = state.exclusions.keys().collect();
+        assert_eq!(left.len(), 3);
+        assert!(!left.contains(&&gone));
     }
 }

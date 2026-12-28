@@ -45,12 +45,16 @@ struct ExclusionItem: Decodable, Identifiable, Hashable {
 
     var id: String { path }
 
+    /// Comes from the user's own list (`cache_paths`), so it can be taken off it.
+    var isManual: Bool { reason == "manual" }
+
     /// `sentinel:package.json` → `package.json`, `cache` → `Cache`, …
     var reasonLabel: String {
         if reason.hasPrefix("sentinel:") { return String(reason.dropFirst("sentinel:".count)) }
         if reason.hasPrefix("ignore:") { return String(reason.dropFirst("ignore:".count)) }
         switch reason {
         case "cache": return "Cache"
+        case "manual": return "Added manually"
         case "tmignore": return ".tmignore"
         default: return reason
         }
@@ -82,6 +86,12 @@ struct ScanResult: Decodable {
     let alreadyExcluded: Int
     let bytesAlready: UInt64
     let failures: [Failure]
+}
+
+/// What `tmignore check` excluded.
+struct CheckResult: Decodable {
+    let excluded: [ScanResult.Item]
+    let failures: [ScanResult.Failure]
 }
 
 extension JSONDecoder {

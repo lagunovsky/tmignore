@@ -15,6 +15,9 @@ Or build it from source with `cargo install --path .` (into `~/.cargo/bin`).
 | `tmignore scan` | Scan and exclude what's found |
 | `tmignore scan --dry-run -v` | Show what would be excluded, with sizes; change nothing |
 | `tmignore scan --scan-path ~/code` | Scan only this folder (repeatable); only caches inside it are touched |
+| `tmignore check FOLDER…` | Check only these folders and the ones directly in them, by the same rules |
+| `tmignore add FOLDER…` | Exclude folders of your choice, now and on every scan |
+| `tmignore remove FOLDER…` | Put folders you added back into backups |
 | `tmignore list` | Every exclusion TMIgnore has made, and whether it's still in place |
 | `tmignore reset` | Remove them all (`--dry-run` to preview) |
 | `tmignore status` | The last scan, the number of exclusions, file locations |
@@ -34,9 +37,11 @@ Options for `scan`:
 | `--global-ignore PATH` | An extra global ignore file (repeatable) |
 | `--workers N` | Threads for the walk (default: one per core) |
 
-Global options: `--config PATH` for another config file, `--json` for machine-readable output (`scan` prints NDJSON progress events and a result, `list` and `status` print one document).
+Global options: `--config PATH` for another config file, `--json` for machine-readable output (`scan` prints NDJSON progress events and a result, `check`, `list` and `status` print one document).
 
-A scan that finds another one running exits with code 75.
+A scan or check that finds a scan running exits with code 75.
+
+`check` without folders reads paths separated by NUL from standard input.
 
 ```
   [cache]               would exclude        521.1 MB  /Users/me/.antigravity/extensions
@@ -63,7 +68,8 @@ scan_paths = ["~"]
 exclude_paths = ["~/archive"]
 
 # Extra folders to exclude wherever they are. `*`, `?`, `[…]` and `{a,b}`
-# match folder names, for folders that change with versions
+# match folder names, for folders that change with versions. `tmignore add`
+# and + in the Excluded Folders window write here
 cache_paths = [
   "~/models",
   "~/Library/Application Support/JetBrains/*/plugins",
@@ -115,5 +121,6 @@ dataset-cache/
 |---|---|
 | `~/.config/tmignore/config.toml` | Configuration (optional) |
 | `~/.config/tmignore/state.json` | Exclusions TMIgnore made and the last scan's summary |
-| `~/.config/tmignore/scan.lock` | Held while a scan runs |
+| `~/.config/tmignore/scan.lock` | Held while a scan or check runs |
+| `~/.config/tmignore/state.lock` | Held while `state.json` is being changed |
 | `~/Library/LaunchAgents/com.tmignore.agent.plist` | Created by `tmignore install` |

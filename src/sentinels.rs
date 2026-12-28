@@ -112,6 +112,10 @@ pub const BUILTIN_CACHE_PATHS: &[&str] = &[
     // Elixir
     "~/.mix",
     "~/.hex/packages",
+    // Embedded
+    "~/.platformio/packages", // PlatformIO toolchains and frameworks
+    "~/.platformio/.cache",   // PlatformIO downloads
+    "~/.espressif",           // ESP-IDF, its toolchains and Python env
     // Containers
     "~/.docker/scout", // Docker Scout SBOM cache
     // ML / AI

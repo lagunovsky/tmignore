@@ -38,6 +38,8 @@ pub enum Reason {
     Sentinel { sentinel: String },
     /// Unconditional system cache (~/.cargo/registry etc.).
     Cache,
+    /// The user's own folder: `cache_paths` in the config, `tmignore add`.
+    Manual,
     /// A directory marked with a `CACHEDIR.TAG` (Cache Directory Tagging
     /// Specification), as Cargo, Gradle, uv and others write.
     CacheTag,
@@ -52,6 +54,7 @@ impl Reason {
         match self {
             Reason::Sentinel { sentinel } => format!("sentinel:{sentinel}"),
             Reason::Cache => "cache".to_string(),
+            Reason::Manual => "manual".to_string(),
             Reason::CacheTag => "cachedir-tag".to_string(),
             Reason::Tmignore => "tmignore".to_string(),
             Reason::ExternalIgnore { source } => format!("ignore:{source}"),
@@ -62,6 +65,7 @@ impl Reason {
         let s = match self {
             Reason::Sentinel { sentinel } => Style::new().cyan().apply_to(format!("[{sentinel}]")),
             Reason::Cache => Style::new().magenta().apply_to("[cache]".to_string()),
+            Reason::Manual => Style::new().magenta().apply_to("[manual]".to_string()),
             Reason::CacheTag => Style::new()
                 .magenta()
                 .apply_to("[CACHEDIR.TAG]".to_string()),

@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-use crate::ignore_layers::{
-    IgnoreHierarchy, IgnoreLayer, MatchResult, load_global_ignore_file, load_local_ignore_file,
-};
+use crate::ignore_layers::{IgnoreHierarchy, MatchResult, TMIGNORE};
 use crate::output::{self, Reason};
 use crate::sentinels;
 use crate::state::{LastScan, State};
@@ -129,12 +127,8 @@ fn run_scan_inner(
     let mut exclude_paths = config.exclude_paths.clone();
     exclude_paths.extend(absolutize(&opts.cli_exclude_paths)?);
     // Cache paths don't need to be walked — they are processed separately.
-    let cache_paths: Vec<PathBuf> = config
-        .cache_paths
-        .iter()
-        .flat_map(|p| crate::paths::expand_glob(p))
-        .collect();
-    exclude_paths.extend(cache_paths.iter().cloned());
+    let caches = cache_folders(config);
+    exclude_paths.extend(caches.iter().map(|(path, _)| path.clone()));
 
     let local_ignore_names: Vec<String> = {
         let mut v = config.local_ignore_files.clone();
@@ -148,18 +142,21 @@ fn run_scan_inner(
     };
     let workers = opts.cli_workers.unwrap_or(config.workers).max(1);
 
-    let hierarchy = Arc::new(build_hierarchy(
+    let hierarchy = build_hierarchy(
         &scan_paths,
         &exclude_paths,
         &local_ignore_names,
         &global_ignore_files,
         workers,
         opts.verbose,
-    ));
+    );
 
     // Pass 2: main scan.
-    let sentinel_map = Arc::new(sentinels::build_sentinel_map(&config.extra_sentinels));
-    let exclude_set = Arc::new(exclude_paths.iter().cloned().collect::<HashSet<_>>());
+    let rules = Arc::new(Rules {
+        exclude_set: exclude_paths.into_iter().collect(),
+        sentinel_map: sentinels::build_sentinel_map(&config.extra_sentinels),
+        hierarchy,
+    });
     let candidates: Arc<Mutex<HashMap<PathBuf, Reason>>> = Arc::new(Mutex::new(HashMap::new()));
     let visited = progress.visited.clone();
     progress.set_phase(PHASE_SCAN);
@@ -167,9 +164,7 @@ fn run_scan_inner(
     let pb_scan = make_counter_spinner("Scanning", visited.clone());
     {
         let ctx = ScanContext {
-            exclude_set,
-            sentinel_map,
-            hierarchy: hierarchy.clone(),
+            rules: rules.clone(),
             candidates: candidates.clone(),
             visited: visited.clone(),
             workers,
@@ -185,7 +180,7 @@ fn run_scan_inner(
     // Add cache_paths as candidates (if they exist and aren't whitelisted).
     {
         let mut cands = lock(&candidates);
-        for cache in &cache_paths {
+        for (cache, reason) in caches {
             if !cache.exists() {
                 continue;
             }
@@ -196,13 +191,13 @@ fn run_scan_inner(
             {
                 continue;
             }
-            if hierarchy.matched(cache, true).is_whitelist() {
+            if rules.hierarchy.matched(&cache, true).is_whitelist() {
                 if opts.verbose {
                     output::dim(format!("cache whitelisted: {}", cache.display()));
                 }
                 continue;
             }
-            cands.entry(cache.clone()).or_insert(Reason::Cache);
+            cands.entry(cache).or_insert(reason);
         }
     }
 
@@ -218,7 +213,7 @@ fn run_scan_inner(
     apply_exclusions(candidates, opts, workers, progress, visited, started)
 }
 
-fn absolutize(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub fn absolutize(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     paths
         .iter()
         .map(|p| std::path::absolute(p).with_context(|| format!("invalid path: {}", p.display())))
@@ -235,19 +230,11 @@ fn build_hierarchy(
     workers: usize,
     verbose: bool,
 ) -> IgnoreHierarchy {
-    // Global ignore files — load upfront.
-    let mut global_layers: Vec<IgnoreLayer> = Vec::new();
-    for gi_path in global_ignore_files {
-        match load_global_ignore_file(gi_path) {
-            Ok(Some(layer)) => global_layers.push(layer),
-            Ok(None) => output::dim(format!("global ignore not found: {}", gi_path.display())),
-            Err(e) => output::warn(format!("{e:#}")),
-        }
-    }
+    let mut hierarchy = IgnoreHierarchy::with_global(global_ignore_files);
 
     // Pass 1: collect local ignore files (.tmignore + local_ignore_names).
     let mut search_names: HashSet<String> = local_ignore_names.iter().cloned().collect();
-    search_names.insert(".tmignore".to_string());
+    search_names.insert(TMIGNORE.to_string());
 
     let pb_index = make_spinner("Indexing ignore files");
     let ignore_files = collect_ignore_files(scan_paths, exclude_paths, &search_names, workers);
@@ -257,42 +244,115 @@ fn build_hierarchy(
         output::info(format!("found {} ignore files", ignore_files.len()));
     }
 
-    // Build layers.
-    let mut tmignore_layers: Vec<IgnoreLayer> = Vec::new();
-    let mut local_external_layers: Vec<IgnoreLayer> = Vec::new();
     for file in ignore_files {
-        let name = file
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let is_tmignore = name == ".tmignore";
-        match load_local_ignore_file(&file, &name) {
-            Ok(layer) => {
-                if is_tmignore {
-                    tmignore_layers.push(layer);
-                } else {
-                    local_external_layers.push(layer);
-                }
-            }
-            Err(e) => output::warn(format!("{e:#}")),
-        }
+        hierarchy.add_local(&file);
     }
     // Deterministic order — stable output and predictable overrides.
-    tmignore_layers.sort_by(|a, b| a.root.cmp(&b.root));
-    local_external_layers.sort_by(|a, b| a.root.cmp(&b.root));
+    hierarchy.tmignore.sort_by(|a, b| a.root.cmp(&b.root));
+    hierarchy.local_external.sort_by(|a, b| a.root.cmp(&b.root));
+    hierarchy
+}
 
-    IgnoreHierarchy {
-        global: global_layers,
-        local_external: local_external_layers,
-        tmignore: tmignore_layers,
+/// What the walk does with a folder.
+pub enum Verdict {
+    /// Nothing to exclude here; look inside.
+    Descend,
+    /// Leave it alone, with everything in it.
+    Skip,
+    /// Exclude it. Its contents go with it, so there is nothing to look for inside.
+    Exclude(Reason),
+}
+
+/// Everything that decides whether a folder is excluded.
+pub struct Rules {
+    /// Folders the walk never enters: `exclude_paths` and the cache folders,
+    /// which are handled by path.
+    pub exclude_set: HashSet<PathBuf>,
+    pub sentinel_map: HashMap<String, Vec<String>>,
+    pub hierarchy: IgnoreHierarchy,
+}
+
+impl Rules {
+    pub fn classify(&self, path: &Path) -> Verdict {
+        if self.exclude_set.contains(path) {
+            return Verdict::Skip;
+        }
+
+        // Ignore hierarchy: tmignore has priority, order is
+        // global → local_external → tmignore. Whitelist wins everything.
+        match self.hierarchy.matched(path, true) {
+            // Not a candidate, but keep descending — children may
+            // have more specific rules.
+            MatchResult::Whitelist => return Verdict::Descend,
+            MatchResult::Ignore(source) => {
+                return Verdict::Exclude(if source == TMIGNORE {
+                    Reason::Tmignore
+                } else {
+                    Reason::ExternalIgnore { source }
+                });
+            }
+            MatchResult::None => {}
+        }
+
+        // A Go module cache under any GOPATH, not just ~/go: excluded
+        // whole. Go makes it read-only, so its vendor/ dirs can't take
+        // the xattr themselves.
+        if is_go_module_cache(path) {
+            return Verdict::Exclude(Reason::Cache);
+        }
+
+        if has_cachedir_tag(path) {
+            return Verdict::Exclude(Reason::CacheTag);
+        }
+
+        // Sentinel check: directory name is in sentinel_map, and one of
+        // the sentinel files lives in parent().
+        if let Some(name) = path.file_name().and_then(|s| s.to_str())
+            && let Some(sentinels) = self.sentinel_map.get(name)
+            && let Some(parent) = path.parent()
+            && let Some(sentinel) = sentinels.iter().find(|s| parent.join(s).exists())
+        {
+            return Verdict::Exclude(Reason::Sentinel {
+                sentinel: sentinel.clone(),
+            });
+        }
+
+        // Time Machine skips everything under an excluded directory, so
+        // there's nothing to gain by descending into one (cargo's own
+        // `target`, a manually excluded folder, a read-only Go module
+        // cache with `vendor/` dirs we couldn't write to anyway).
+        if matches!(tmutil::is_excluded(path), Ok(true)) {
+            return Verdict::Skip;
+        }
+
+        Verdict::Descend
     }
 }
 
+/// The cache folders to exclude by path, wildcards expanded.
+pub fn cache_folders(config: &Config) -> Vec<(PathBuf, Reason)> {
+    let expand = |paths: &[PathBuf]| -> Vec<PathBuf> {
+        paths
+            .iter()
+            .flat_map(|p| crate::paths::expand_glob(p))
+            .collect()
+    };
+    let by_hand: HashSet<PathBuf> = expand(&config.user_cache_paths).into_iter().collect();
+    expand(&config.cache_paths)
+        .into_iter()
+        .map(|path| {
+            let reason = if by_hand.contains(&path) {
+                Reason::Manual
+            } else {
+                Reason::Cache
+            };
+            (path, reason)
+        })
+        .collect()
+}
+
 struct ScanContext {
-    exclude_set: Arc<HashSet<PathBuf>>,
-    sentinel_map: Arc<HashMap<String, Vec<String>>>,
-    hierarchy: Arc<IgnoreHierarchy>,
+    rules: Arc<Rules>,
     candidates: Arc<Mutex<HashMap<PathBuf, Reason>>>,
     visited: Arc<AtomicU64>,
     workers: usize,
@@ -304,9 +364,7 @@ fn scan_one(root: &Path, ctx: &ScanContext) {
     let walker = build_walker(root, ctx.workers).build_parallel();
 
     walker.run(|| {
-        let exclude_set = ctx.exclude_set.clone();
-        let sentinel_map = ctx.sentinel_map.clone();
-        let hierarchy = ctx.hierarchy.clone();
+        let rules = ctx.rules.clone();
         let candidates = ctx.candidates.clone();
         let visited = ctx.visited.clone();
         let verbose = ctx.verbose;
@@ -334,73 +392,14 @@ fn scan_one(root: &Path, ctx: &ScanContext) {
 
             visited.fetch_add(1, Ordering::Relaxed);
 
-            // Skip the root and exclude paths.
-            if exclude_set.contains(path) {
-                return WalkState::Skip;
-            }
-
-            // Ignore hierarchy: tmignore has priority, order is
-            // global → local_external → tmignore. Whitelist wins everything.
-            match hierarchy.matched(path, true) {
-                MatchResult::Whitelist => {
-                    // Not a candidate, but keep descending — children may
-                    // have more specific rules.
-                    return WalkState::Continue;
-                }
-                MatchResult::Ignore(source) => {
-                    let reason = if source == ".tmignore" {
-                        Reason::Tmignore
-                    } else {
-                        Reason::ExternalIgnore { source }
-                    };
+            match rules.classify(path) {
+                Verdict::Descend => WalkState::Continue,
+                Verdict::Skip => WalkState::Skip,
+                Verdict::Exclude(reason) => {
                     insert_candidate(&candidates, path.to_path_buf(), reason);
-                    return WalkState::Skip;
-                }
-                MatchResult::None => {}
-            }
-
-            // A Go module cache under any GOPATH, not just ~/go: excluded
-            // whole. Go makes it read-only, so its vendor/ dirs can't take
-            // the xattr themselves.
-            if is_go_module_cache(path) {
-                insert_candidate(&candidates, path.to_path_buf(), Reason::Cache);
-                return WalkState::Skip;
-            }
-
-            if has_cachedir_tag(path) {
-                insert_candidate(&candidates, path.to_path_buf(), Reason::CacheTag);
-                return WalkState::Skip;
-            }
-
-            // Sentinel check: directory name is in sentinel_map, and one of
-            // the sentinel files lives in parent().
-            if let Some(name) = path.file_name().and_then(|s| s.to_str())
-                && let Some(sentinels) = sentinel_map.get(name)
-                && let Some(parent) = path.parent()
-            {
-                for sentinel in sentinels {
-                    if parent.join(sentinel).exists() {
-                        insert_candidate(
-                            &candidates,
-                            path.to_path_buf(),
-                            Reason::Sentinel {
-                                sentinel: sentinel.clone(),
-                            },
-                        );
-                        return WalkState::Skip;
-                    }
+                    WalkState::Skip
                 }
             }
-
-            // Time Machine skips everything under an excluded directory, so
-            // there's nothing to gain by descending into one (cargo's own
-            // `target`, a manually excluded folder, a read-only Go module
-            // cache with `vendor/` dirs we couldn't write to anyway).
-            if matches!(tmutil::is_excluded(path), Ok(true)) {
-                return WalkState::Skip;
-            }
-
-            WalkState::Continue
         })
     });
 }
@@ -515,6 +514,11 @@ fn apply_exclusions(
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut prepared = prepare_candidates(sorted, workers, progress)?;
+    let _state_lock = if opts.dry_run {
+        None
+    } else {
+        Some(crate::state::lock()?)
+    };
     let mut state = if opts.dry_run {
         State::default()
     } else {
@@ -589,6 +593,7 @@ fn apply_exclusions(
     report.duration = started.elapsed();
 
     if !opts.dry_run {
+        state.forget_deleted();
         state.last_scan = Some(LastScan {
             finished_at: chrono::Utc::now(),
             duration_secs: report.duration.as_secs_f64(),

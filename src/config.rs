@@ -59,7 +59,10 @@ pub struct Config {
     pub scan_paths: Vec<PathBuf>,
     pub exclude_paths: Vec<PathBuf>,
     pub extra_sentinels: Vec<(String, String)>,
+    /// Built-in and user cache paths together.
     pub cache_paths: Vec<PathBuf>,
+    /// The part of `cache_paths` that comes from the config file.
+    pub user_cache_paths: Vec<PathBuf>,
     pub local_ignore_files: Vec<String>,
     pub global_ignore_files: Vec<PathBuf>,
     pub workers: usize,
@@ -81,7 +84,7 @@ impl Config {
         Self::from_raw(raw)
     }
 
-    fn read_raw(path: &PathBuf) -> Result<RawConfig> {
+    fn read_raw(path: &std::path::Path) -> Result<RawConfig> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read config: {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("failed to parse config: {}", path.display()))
@@ -129,9 +132,9 @@ impl Config {
                 cache_paths.push(expanded);
             }
         }
-        for p in &raw.cache_paths {
-            cache_paths.push(paths::expand(p));
-        }
+        let user_cache_paths: Vec<PathBuf> =
+            raw.cache_paths.iter().map(|p| paths::expand(p)).collect();
+        cache_paths.extend(user_cache_paths.iter().cloned());
 
         let global_ignore_files = raw
             .global_ignore_files
@@ -150,6 +153,7 @@ impl Config {
             exclude_paths,
             extra_sentinels,
             cache_paths,
+            user_cache_paths,
             local_ignore_files: raw.local_ignore_files,
             global_ignore_files,
             workers,
@@ -172,12 +176,118 @@ const KEYS: &[&str] = &[
 ];
 
 /// Set (or with `null`, remove) a top-level key in the config file, editing
-/// it in place so comments and formatting survive. The result must still
-/// parse as a config, otherwise nothing is written.
+/// it in place so comments and formatting survive.
 pub fn set_key(path: &std::path::Path, key: &str, value: &serde_json::Value) -> Result<()> {
     if !KEYS.contains(&key) {
         anyhow::bail!("unknown config key `{key}` (known: {})", KEYS.join(", "));
     }
+    edit_file(path, |doc| {
+        if value.is_null() {
+            doc.remove(key);
+        } else {
+            doc.insert(key, json_to_item(value)?);
+        }
+        Ok(())
+    })
+    .with_context(|| format!("cannot set `{key}` to {value}"))
+}
+
+/// Adds a folder to `cache_paths`, unless it is there already.
+pub fn add_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    let entry = paths::to_config(folder)?;
+    edit_file(path, |doc| {
+        let item = doc
+            .entry("cache_paths")
+            .or_insert_with(|| toml_edit::value(toml_edit::Array::new()));
+        let array = item
+            .as_array_mut()
+            .context("`cache_paths` in the config is not a list")?;
+        if !array.iter().any(|v| names(v.as_str(), folder)) {
+            push_in_style(array, &entry);
+        }
+        Ok(())
+    })
+}
+
+/// Takes a folder off `cache_paths`.
+pub fn remove_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    edit_file(path, |doc| {
+        if let Some(array) = doc
+            .get_mut("cache_paths")
+            .and_then(toml_edit::Item::as_array_mut)
+        {
+            array.retain(|v| !names(v.as_str(), folder));
+        }
+        Ok(())
+    })
+}
+
+/// Whether `remove_cache_path` can take this folder off the list, and if not,
+/// where its exclusion comes from.
+pub fn check_removable(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    let raw = if path.exists() {
+        Config::read_raw(path)?
+    } else {
+        RawConfig::default()
+    };
+    if raw.cache_paths.iter().any(|e| names(Some(e), folder)) {
+        return Ok(());
+    }
+    let pattern = raw.cache_paths.iter().find(|e| {
+        paths::expand_glob(&paths::expand(e))
+            .iter()
+            .any(|p| p == folder)
+    });
+    match pattern {
+        Some(pattern) => anyhow::bail!(
+            "{} is excluded by the pattern `{pattern}` in {}; change it there",
+            folder.display(),
+            path.display()
+        ),
+        None => anyhow::bail!(
+            "{} was not added by hand; to keep it in backups, use a `!` pattern in .tmignore",
+            folder.display()
+        ),
+    }
+}
+
+/// Whether a `cache_paths` entry is this very folder, not a pattern matching it.
+fn names(entry: Option<&str>, folder: &std::path::Path) -> bool {
+    entry.is_some_and(|e| {
+        paths::expand(e) == folder || paths::to_config(folder).is_ok_and(|own| own == e)
+    })
+}
+
+/// Appends to an array the way it is already written: on a line of its own
+/// when the others are.
+fn push_in_style(array: &mut toml_edit::Array, entry: &str) {
+    let last = array.len().checked_sub(1).and_then(|i| array.get_mut(i));
+    let mut value = toml_edit::Value::from(entry);
+    if let Some(last) = last {
+        let raw = |s: Option<&toml_edit::RawString>| {
+            s.and_then(toml_edit::RawString::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let prefix = raw(last.decor().prefix());
+        if let Some(line_start) = prefix.rfind('\n') {
+            let suffix = raw(last.decor().suffix());
+            last.decor_mut().set_suffix("");
+            let indent = prefix.get(line_start..).unwrap_or_default();
+            *value.decor_mut() = toml_edit::Decor::new(indent, suffix);
+            array.push_formatted(value);
+            return;
+        }
+    }
+    array.push(value);
+}
+
+/// Edits the config file in place. The result must still parse as a config,
+/// otherwise nothing is written.
+fn edit_file(
+    path: &std::path::Path,
+    change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+) -> Result<()> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -189,15 +299,13 @@ pub fn set_key(path: &std::path::Path, key: &str, value: &serde_json::Value) -> 
         .parse()
         .with_context(|| format!("failed to parse config: {}", path.display()))?;
 
-    if value.is_null() {
-        doc.remove(key);
-    } else {
-        doc.insert(key, json_to_item(value)?);
-    }
+    change(&mut doc)?;
 
     let new_text = doc.to_string();
-    let raw: RawConfig = toml::from_str(&new_text)
-        .with_context(|| format!("`{key}` = {value} is not a valid value"))?;
+    if new_text == text {
+        return Ok(());
+    }
+    let raw: RawConfig = toml::from_str(&new_text).context("the config would not be valid")?;
     Config::from_raw(raw)?;
 
     if let Some(parent) = path.parent() {
@@ -303,6 +411,42 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "workers = 4\n");
         set_key(&path, "workers", &serde_json::Value::Null).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn folders_are_added_and_removed_in_place() {
+        let text = "# mine\ncache_paths = [\n  \"~/models\", # weights\n  \"/opt/*/out\"\n]\n";
+        let path = temp_config("folders", text);
+        let own = paths::home().unwrap().join("a [1]");
+        add_cache_path(&path, &own).unwrap();
+        add_cache_path(&path, &own).unwrap();
+        // Already listed, written differently
+        add_cache_path(&path, &paths::home().unwrap().join("models")).unwrap();
+
+        let added = std::fs::read_to_string(&path).unwrap();
+        assert!(added.starts_with("# mine\ncache_paths = [\n  \"~/models\", # weights\n"));
+        assert!(
+            added.ends_with("\n  \"/opt/*/out\",\n  \"~/a [[]1[]]\"\n]\n"),
+            "{added}"
+        );
+        assert!(check_removable(&path, &own).is_ok());
+        assert!(check_removable(&path, std::path::Path::new("/opt/x")).is_err());
+
+        remove_cache_path(&path, &own).unwrap();
+        let raw = Config::read_raw(&path).unwrap();
+        assert_eq!(raw.cache_paths, ["~/models", "/opt/*/out"]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_first_folder_goes_before_tables() {
+        let text = "[[known_patterns]]\ndirectory = \"out\"\nsentinel = \"x.json\"\n";
+        let path = temp_config("first", text);
+        add_cache_path(&path, std::path::Path::new("/data/raw")).unwrap();
+        let raw = Config::read_raw(&path).unwrap();
+        assert_eq!(raw.cache_paths, ["/data/raw"]);
+        assert_eq!(raw.known_patterns.len(), 1);
         std::fs::remove_file(&path).unwrap();
     }
 

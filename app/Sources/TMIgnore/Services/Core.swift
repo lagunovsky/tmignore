@@ -86,6 +86,23 @@ final class Core: Sendable {
         try decode([ExclusionItem].self, from: try await run(["list", "--json"], qos: .utility))
     }
 
+    /// Excludes what a scan would exclude among these folders and directly in them.
+    func check(_ folders: Set<String>) async throws -> CheckResult {
+        let input = Data(folders.joined(separator: "\0").utf8)
+        return try decode(
+            CheckResult.self, from: try await run(["check", "--json"], qos: .utility, input: input))
+    }
+
+    /// Excludes folders now and on every scan.
+    func add(_ folders: [String]) async throws {
+        _ = try await run(["add", "--"] + folders)
+    }
+
+    /// Puts folders added by hand back into backups.
+    func remove(_ folders: [String]) async throws {
+        _ = try await run(["remove", "--"] + folders)
+    }
+
     func configPath() async throws -> String {
         let data = try await run(["config", "path"])
         return (String(bytes: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +173,7 @@ final class Core: Sendable {
         let total: UInt64?
     }
 
-    private func launch(_ arguments: [String], qos: QualityOfService) throws -> Launched {
+    private func launch(_ arguments: [String], qos: QualityOfService, input: Data? = nil) throws -> Launched {
         guard let executableURL else { throw CoreError.missingBinary }
 
         let process = Process()
@@ -167,7 +184,8 @@ final class Core: Sendable {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
-        process.standardInput = FileHandle.nullDevice
+        let stdin = input.map { _ in Pipe() }
+        process.standardInput = stdin ?? FileHandle.nullDevice
 
         let launched = Launched(
             process: process,
@@ -176,6 +194,14 @@ final class Core: Sendable {
             finished: Self.termination(of: process)
         )
         try process.run()
+        if let input, let writer = stdin?.fileHandleForWriting {
+            // A CLI that exits early must fail the write, not kill the app with SIGPIPE
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            Task.detached(priority: .utility) {
+                try? writer.write(contentsOf: input)
+                try? writer.close()
+            }
+        }
         return launched
     }
 
@@ -193,8 +219,10 @@ final class Core: Sendable {
         }
     }
 
-    private func run(_ arguments: [String], qos: QualityOfService = .userInitiated) async throws -> Data {
-        let launched = try launch(arguments, qos: qos)
+    private func run(
+        _ arguments: [String], qos: QualityOfService = .userInitiated, input: Data? = nil
+    ) async throws -> Data {
+        let launched = try launch(arguments, qos: qos, input: input)
         // Read until EOF before waiting, or a large `list` fills the pipe and stalls
         let stdout = launched.stdout
         let output = try await Task.detached(priority: .userInitiated) {

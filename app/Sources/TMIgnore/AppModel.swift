@@ -5,6 +5,7 @@ import os.log
 /// App state and the scan scheduler. Scans run on the interval from
 /// config.toml (`service_interval_seconds`), counted from the last finished
 /// scan, which the CLI records in state.json — so manual CLI runs count too.
+/// In between, folders that changed are checked once a minute.
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
@@ -43,6 +44,9 @@ final class AppModel: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     /// After a failed or contended run, wait before trying again.
     private var retryAfter: Date?
+    private let changeChecker = ChangeChecker()
+    /// Early scans, asked for by `changeChecker`, come no closer together than this.
+    private static let earlyScanInterval: TimeInterval = 3600
 
     private init() {
         settingsSectionExpanded = UserDefaults.standard.bool(forKey: Keys.settingsExpanded)
@@ -86,7 +90,9 @@ final class AppModel: ObservableObject {
     var nextScanDate: Date? {
         guard status != nil else { return nil }
         guard let last = status?.lastScan else { return Date() }
-        let due = last.finishedAt.addingTimeInterval(TimeInterval(intervalSeconds))
+        var interval = TimeInterval(intervalSeconds)
+        if changeChecker.needsFullScan { interval = min(interval, Self.earlyScanInterval) }
+        let due = last.finishedAt.addingTimeInterval(interval)
         if let retryAfter, retryAfter > due { return retryAfter }
         return due
     }
@@ -98,8 +104,12 @@ final class AppModel: ObservableObject {
     // MARK: - Scanning
 
     private func tick() async {
-        guard !isScanning, let next = nextScanDate, next <= Date() else { return }
-        await scan(manual: false)
+        guard !isScanning, let next = nextScanDate else { return }
+        if next <= Date() {
+            await scan(manual: false)
+        } else {
+            if let config, await changeChecker.check(config) { await refresh() }
+        }
     }
 
     func scanNow() {
@@ -119,6 +129,7 @@ final class AppModel: ObservableObject {
         isBackgroundScan = !manual
         progress = nil
         lastError = nil
+        let start = FolderChanges.now
         // swiftlint:disable:next public_log_value - which trigger started the scan, not user data
         logger.info("Scan started (\(manual ? "manual" : "scheduled", privacy: .public))")
         do {
@@ -130,6 +141,7 @@ final class AppModel: ObservableObject {
                 }
             }
             retryAfter = nil
+            changeChecker.scanFinished(startedAt: start)
             logger.info(
                 "Scan finished: \(result.excluded.count) new, \(result.alreadyExcluded) already, \(result.failures.count) failures"
             )

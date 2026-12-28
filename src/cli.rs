@@ -31,6 +31,16 @@ pub enum Command {
     /// Scan configured paths and exclude matching directories from Time Machine.
     Scan(ScanArgs),
 
+    /// Check only the given folders and the folders directly in them, by the
+    /// same rules as a scan. Used by the menu bar app between scans.
+    Check(CheckArgs),
+
+    /// Exclude folders by hand, now and on every scan (kept in `cache_paths`).
+    Add(FolderArgs),
+
+    /// Put folders added by hand back into backups.
+    Remove(FolderArgs),
+
     /// Show all exclusions previously recorded by tmignore.
     List,
 
@@ -94,6 +104,19 @@ pub struct ScanArgs {
     /// Paths to global ignore files (repeatable), gitignore-style syntax.
     #[arg(long = "global-ignore", value_name = "PATH")]
     pub global_ignore: Vec<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+pub struct CheckArgs {
+    /// Without any, reads NUL-separated paths from standard input.
+    #[arg(value_name = "FOLDER")]
+    pub folders: Vec<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+pub struct FolderArgs {
+    #[arg(required = true, value_name = "FOLDER")]
+    pub folders: Vec<PathBuf>,
 }
 
 #[derive(Debug, Parser)]

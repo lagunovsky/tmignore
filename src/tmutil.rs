@@ -58,6 +58,13 @@ pub fn add_exclusion(path: &Path) -> Result<()> {
                 )
             })
         }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(e).with_context(|| {
+            format!(
+                "no permission to exclude {}: it belongs to the system or another user, \
+                     or is read-only",
+                path.display()
+            )
+        }),
         Err(e) => Err(e).with_context(|| format!("setxattr {}", path.display())),
     }
 }

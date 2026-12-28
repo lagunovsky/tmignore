@@ -21,7 +21,7 @@ On a developer's Mac these folders often outweigh everything else in the home fo
 - **Only what's reproducible** — a `node_modules` is excluded only next to a `package.json`, a `target` only next to a `Cargo.toml`, so a folder that merely has the same name stays in the backup
 - **Caches** — npm, Cargo, Go, pip, uv, Gradle, Maven, CocoaPods, rustup, Xcode DerivedData and more, plus any folder its tool tagged as a cache (`CACHEDIR.TAG`)
 - **Your rules** — `.tmignore` files with `.gitignore` syntax, optionally your `.gitignore` files too, and extra folders in a config file
-- **On a schedule** — scans every hour to every day, starting at login
+- **On its own** — new dependency folders are excluded within a couple of minutes, and a full scan runs every hour to every day
 - **Fast** — the scanner is written in Rust and walks the home folder in parallel
 - **Reversible** — every exclusion is recorded and can be listed or undone
 - **Command line** — the same scanner as a `tmignore` command, for scripts and terminals
@@ -47,13 +47,13 @@ Requires macOS 13 Ventura or later.
 | Action | Result |
 |---|---|
 | Click | Open the panel: last and next scan, what's excluded, settings |
-| Click **Excluded** in the panel | List every folder TMIgnore has excluded |
+| Click **Excluded** in the panel | List every folder TMIgnore has excluded; **+** adds your own, **−** takes it back |
 | Right-click | Scan now |
 | Option-click | Panel with **Show State File** |
 
 A red dot on the icon means Full Disk Access is missing or the last scan failed.
 
-To keep something else out of backups, put a `.tmignore` file next to it:
+To exclude by pattern rather than folder by folder, put a `.tmignore` file next to what it describes:
 
 ```gitignore
 # ~/projects/renders/.tmignore

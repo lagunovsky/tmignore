@@ -18,9 +18,6 @@ final class ExclusionsWindowController {
             window.setFrameAutosaveName("ExcludedFolders")
             if window.frame.origin == .zero { window.center() }
             self.window = window
-        } else if let hosting = window?.contentViewController as? NSHostingController<ExclusionsView> {
-            // Reload: a scan may have added folders since the window was last open
-            hosting.rootView = ExclusionsView()
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -28,10 +25,14 @@ final class ExclusionsWindowController {
 }
 
 struct ExclusionsView: View {
+    @ObservedObject private var model = AppModel.shared
     @State private var items: [ExclusionItem] = []
     @State private var query = ""
     @State private var loading = true
     @State private var error: String?
+    /// Why adding or removing a folder failed.
+    @State private var editError: String?
+    @State private var editing = false
     @State private var selection = Set<ExclusionItem.ID>()
     @State private var sortOrder = [KeyPathComparator(\ExclusionItem.path)]
 
@@ -60,16 +61,48 @@ struct ExclusionsView: View {
                 }
 
             Divider()
-            HStack {
-                Text(summary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            footer
         }
-        .task { await load() }
+        // Again after every scan and check, which may have added folders
+        .task(id: model.status) { await load() }
+        .alert(
+            "Couldn’t Change Excluded Folders",
+            isPresented: Binding(get: { editError != nil }, set: { if !$0 { editError = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(editError ?? "")
+        }
+    }
+
+    /// + and − like the lists in System Settings, then the totals.
+    private var footer: some View {
+        HStack(spacing: 2) {
+            Button(action: chooseFolders) {
+                Image(systemName: "plus").frame(width: 20, height: 18).contentShape(Rectangle())
+            }
+            .help("Exclude a folder of your choice")
+            .accessibilityLabel("Add Folder")
+            .disabled(editing)
+
+            Button {
+                remove(selection)
+            } label: {
+                Image(systemName: "minus").frame(width: 20, height: 18).contentShape(Rectangle())
+            }
+            .help(removeHelp)
+            .accessibilityLabel("Stop Excluding")
+            .disabled(!canRemove(selection))
+
+            Text(summary)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+            Spacer()
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
     }
 
     private var table: some View {
@@ -96,6 +129,8 @@ struct ExclusionsView: View {
         .contextMenu(forSelectionType: ExclusionItem.ID.self) { ids in
             Button("Show in Finder") { reveal(ids) }
             Button("Copy Path") { copy(ids) }
+            Divider()
+            Button("Stop Excluding") { remove(ids) }.disabled(!canRemove(ids))
         } primaryAction: { ids in
             reveal(ids)
         }
@@ -151,6 +186,55 @@ struct ExclusionsView: View {
         }
         loading = false
     }
+
+    // MARK: - Adding and removing
+
+    private func chooseFolders() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose folders to keep out of Time Machine backups."
+        panel.prompt = "Exclude"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        // Caches mostly live in dot folders
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK else { return }
+        let paths = panel.urls.map(\.path)
+        edit(selecting: Set(paths)) { try await Core.shared.add(paths) }
+    }
+
+    private func remove(_ ids: Set<ExclusionItem.ID>) {
+        edit(selecting: []) { try await Core.shared.remove(ids.sorted()) }
+    }
+
+    private func edit(selecting ids: Set<ExclusionItem.ID>, _ change: @escaping () async throws -> Void) {
+        editing = true
+        Task {
+            do {
+                try await change()
+            } catch {
+                editError = error.localizedDescription
+            }
+            await load()
+            selection = ids.intersection(items.map(\.id))
+            editing = false
+        }
+    }
+
+    /// Only folders from the user's list: a scan would exclude the others again.
+    /// Not during a scan either, which has read that list already.
+    private func canRemove(_ ids: Set<ExclusionItem.ID>) -> Bool {
+        !editing && !model.isScanning && !ids.isEmpty
+            && items.filter { ids.contains($0.id) }.allSatisfy(\.isManual)
+    }
+
+    private var removeHelp: String {
+        if model.isScanning { return "Wait for the scan to finish" }
+        if selection.isEmpty || canRemove(selection) { return "Put the selected folders back into backups" }
+        return "Only folders you added can be removed here. To keep another one, use a ! pattern in .tmignore"
+    }
+
+    // MARK: - Actions
 
     private func reveal(_ ids: Set<ExclusionItem.ID>) {
         let urls = ids.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }

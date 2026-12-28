@@ -3,6 +3,11 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::path::{Path, PathBuf};
 
+use crate::output;
+
+/// The name of our own ignore files.
+pub const TMIGNORE: &str = ".tmignore";
+
 /// One layer of ignore rules: the directory patterns are relative to, plus
 /// the rules themselves. `source` is a human-readable origin (".tmignore",
 /// ".gitignore", "<global:/path/.dockerignore>").
@@ -38,6 +43,34 @@ pub struct IgnoreHierarchy {
 }
 
 impl IgnoreHierarchy {
+    /// Only the global ignore files; local ones are added as they are found.
+    pub fn with_global(files: &[PathBuf]) -> Self {
+        let mut global = Vec::new();
+        for path in files {
+            match load_global_ignore_file(path) {
+                Ok(Some(layer)) => global.push(layer),
+                Ok(None) => output::dim(format!("global ignore not found: {}", path.display())),
+                Err(e) => output::warn(format!("{e:#}")),
+            }
+        }
+        IgnoreHierarchy {
+            global,
+            local_external: Vec::new(),
+            tmignore: Vec::new(),
+        }
+    }
+
+    /// Adds a `.tmignore` or another local ignore file. One that doesn't
+    /// parse is reported and left out.
+    pub fn add_local(&mut self, file: &Path) {
+        let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        match load_local_ignore_file(file, name) {
+            Ok(layer) if name == TMIGNORE => self.tmignore.push(layer),
+            Ok(layer) => self.local_external.push(layer),
+            Err(e) => output::warn(format!("{e:#}")),
+        }
+    }
+
     /// Match a path against the whole layer stack. Application order:
     /// global → `local_external` → tmignore. Last match wins, so .tmignore
     /// effectively overrides everything else.

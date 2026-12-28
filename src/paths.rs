@@ -1,13 +1,14 @@
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Expand `~` to an absolute path using $HOME.
-pub fn expand(path: &str) -> PathBuf {
-    let home = || dirs::home_dir().unwrap_or_default();
+use crate::output;
+
+/// Expand `~` to an absolute path, given the home folder.
+pub fn expand(path: &str, home: &Path) -> PathBuf {
     if path == "~" {
-        home()
+        home.to_path_buf()
     } else if let Some(rest) = path.strip_prefix("~/") {
-        home().join(rest)
+        home.join(rest)
     } else {
         PathBuf::from(path)
     }
@@ -30,8 +31,8 @@ pub fn read_nul_separated(mut input: impl std::io::Read) -> Result<Vec<PathBuf>>
 
 /// The reverse of `expand`, for writing a folder to the config: `~` for the
 /// home folder, wildcard characters in names escaped so they stay literal.
-pub fn to_config(path: &std::path::Path) -> Result<String> {
-    let text = |p: &std::path::Path| {
+pub fn to_config(path: &Path) -> Result<String> {
+    let text = |p: &Path| {
         p.to_str()
             .map(globset::escape)
             .with_context(|| format!("{} is not valid UTF-8", p.display()))
@@ -45,6 +46,10 @@ pub fn to_config(path: &std::path::Path) -> Result<String> {
 /// Config base directory: `$XDG_CONFIG_HOME/tmignore` or `~/.config/tmignore`.
 /// Earlier builds used `dirs::config_dir()`, which on macOS resolves to
 /// `~/Library/Application Support` — migrate that directory if present.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "looks for what earlier builds left there"
+)]
 pub fn config_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -57,12 +62,12 @@ pub fn config_dir() -> Result<PathBuf> {
     {
         let legacy = legacy_base.join("tmignore");
         if legacy != dir && legacy.exists() {
-            // Best-effort: if the move fails we just start fresh in the
-            // new location.
-            if let Some(parent) = dir.parent() {
-                let _ = std::fs::create_dir_all(parent);
+            // If the move fails, start fresh in the new location
+            let moved =
+                std::fs::create_dir_all(&base).and_then(|()| std::fs::rename(&legacy, &dir));
+            if let Err(e) = moved {
+                output::warn(format!("could not move {}: {e}", legacy.display()));
             }
-            let _ = std::fs::rename(&legacy, &dir);
         }
     }
     Ok(dir)
@@ -89,6 +94,7 @@ pub fn open_lock_file(name: &str) -> Result<std::fs::File> {
         .with_context(|| format!("failed to open {}", path.display()))
 }
 
+#[expect(clippy::disallowed_methods, reason = "the one caller")]
 pub fn home() -> Result<PathBuf> {
     dirs::home_dir().context("cannot determine home directory")
 }
@@ -97,7 +103,7 @@ pub fn home() -> Result<PathBuf> {
 /// system, so a cache path can name folders that change with versions
 /// (`~/Library/Application Support/JetBrains/*/plugins`). A path without
 /// wildcards comes back as is, whether or not it exists.
-pub fn expand_glob(path: &std::path::Path) -> Vec<PathBuf> {
+pub fn expand_glob(path: &Path) -> Vec<PathBuf> {
     use std::path::Component;
     let is_pattern = |s: &str| s.contains(['*', '?', '[', '{']);
     let mut matches = vec![PathBuf::new()];

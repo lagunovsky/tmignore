@@ -11,7 +11,7 @@ mod service;
 mod state;
 mod tmutil;
 
-use std::fmt::Write as _;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::cli::{Cli, Command};
 
 /// Exit code when another scan holds the lock (`EX_TEMPFAIL`).
-const EXIT_BUSY: i32 = 75;
+const EXIT_BUSY: u8 = 75;
 
 /// How long to wait for the scan lock when only a `check` may hold it, which
 /// takes a fraction of a second. A scan keeps it longer.
@@ -39,11 +39,17 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
-fn main() {
-    if let Err(e) = run() {
-        output::error(format!("{e:#}"));
-        let code = if e.is::<Busy>() { EXIT_BUSY } else { 1 };
-        std::process::exit(code);
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            output::error(format!("{e:#}"));
+            if e.is::<Busy>() {
+                ExitCode::from(EXIT_BUSY)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
     }
 }
 
@@ -326,11 +332,14 @@ fn cmd_reset(args: &cli::ResetArgs) -> Result<()> {
 
     output::blank();
     if args.dry_run {
-        let mut msg = format!("dry-run: would remove {would_remove}, already gone {missing}");
-        if failures > 0 {
-            let _ = write!(msg, ", errors {failures}");
-        }
-        output::info(msg);
+        let errors = if failures > 0 {
+            format!(", errors {failures}")
+        } else {
+            String::new()
+        };
+        output::info(format!(
+            "dry-run: would remove {would_remove}, already gone {missing}{errors}"
+        ));
     } else {
         output::success(format!(
             "removed {removed}, already gone {missing}, failed {failures}"

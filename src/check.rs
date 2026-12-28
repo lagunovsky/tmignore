@@ -100,7 +100,7 @@ impl Checker {
             ignore_names.push(TMIGNORE.to_string());
         }
         let cache_paths = caches.iter().map(|(path, _)| path.clone());
-        Checker {
+        Self {
             roots: config
                 .scan_paths
                 .iter()
@@ -188,7 +188,9 @@ mod tests {
     fn project(name: &str, folders: &[&str], files: &[(&str, &str)]) -> (PathBuf, Config) {
         let root =
             std::env::temp_dir().join(format!("tmignore-check-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
         for folder in folders {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }

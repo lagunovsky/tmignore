@@ -53,8 +53,8 @@ fn exclude(folder: &Path, config_path: &Path) -> Result<PathBuf> {
         tmutil::add_exclusion(&path)?;
     }
     if let Err(e) = config::add_cache_path(config_path, &path) {
-        if !was_excluded {
-            let _ = tmutil::remove_exclusion(&path);
+        if !was_excluded && let Err(undo) = tmutil::remove_exclusion(&path) {
+            return Err(e.context(format!("{} stays excluded: {undo:#}", path.display())));
         }
         return Err(e);
     }

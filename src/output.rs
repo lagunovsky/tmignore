@@ -1,6 +1,6 @@
 //! Everything the CLI prints goes through here, so JSON mode can silence the
 //! human-oriented output in one place.
-#![allow(
+#![expect(
     clippy::print_stdout,
     clippy::print_stderr,
     reason = "the one module that prints"
@@ -25,6 +25,10 @@ pub fn is_json() -> bool {
 
 /// Print one JSON value as a line on stdout (NDJSON) and flush, so a reader
 /// on the other end of a pipe sees it immediately.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the reader may have gone, and there is no one else to tell"
+)]
 pub fn json_line(value: &serde_json::Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{value}");
@@ -52,27 +56,25 @@ pub enum Reason {
 impl Reason {
     pub fn short(&self) -> String {
         match self {
-            Reason::Sentinel { sentinel } => format!("sentinel:{sentinel}"),
-            Reason::Cache => "cache".to_string(),
-            Reason::Manual => "manual".to_string(),
-            Reason::CacheTag => "cachedir-tag".to_string(),
-            Reason::Tmignore => "tmignore".to_string(),
-            Reason::ExternalIgnore { source } => format!("ignore:{source}"),
+            Self::Sentinel { sentinel } => format!("sentinel:{sentinel}"),
+            Self::Cache => "cache".to_string(),
+            Self::Manual => "manual".to_string(),
+            Self::CacheTag => "cachedir-tag".to_string(),
+            Self::Tmignore => "tmignore".to_string(),
+            Self::ExternalIgnore { source } => format!("ignore:{source}"),
         }
     }
 
     pub fn label(&self) -> String {
         let s = match self {
-            Reason::Sentinel { sentinel } => Style::new().cyan().apply_to(format!("[{sentinel}]")),
-            Reason::Cache => Style::new().magenta().apply_to("[cache]".to_string()),
-            Reason::Manual => Style::new().magenta().apply_to("[manual]".to_string()),
-            Reason::CacheTag => Style::new()
+            Self::Sentinel { sentinel } => Style::new().cyan().apply_to(format!("[{sentinel}]")),
+            Self::Cache => Style::new().magenta().apply_to("[cache]".to_string()),
+            Self::Manual => Style::new().magenta().apply_to("[manual]".to_string()),
+            Self::CacheTag => Style::new()
                 .magenta()
                 .apply_to("[CACHEDIR.TAG]".to_string()),
-            Reason::Tmignore => Style::new().yellow().apply_to("[.tmignore]".to_string()),
-            Reason::ExternalIgnore { source } => {
-                Style::new().blue().apply_to(format!("[{source}]"))
-            }
+            Self::Tmignore => Style::new().yellow().apply_to("[.tmignore]".to_string()),
+            Self::ExternalIgnore { source } => Style::new().blue().apply_to(format!("[{source}]")),
         };
         s.to_string()
     }
@@ -129,7 +131,7 @@ pub fn dim(msg: impl AsRef<str>) {
 }
 
 /// Human-readable size in binary units (KB/MB/GB/TB, base 1024).
-#[allow(
+#[expect(
     clippy::cast_precision_loss,
     reason = "shown with at most two decimals; the lost bits are far below that"
 )]
@@ -187,7 +189,7 @@ pub fn exclusion_line(path: &Path, reason: &Reason, size: Option<&str>, action: 
 
     let path_styled = match action {
         Action::AlreadyExcluded => style(path.display().to_string()).dim(),
-        _ => style(path.display().to_string()).bold(),
+        Action::WouldExclude | Action::Excluded => style(path.display().to_string()).bold(),
     };
 
     println!("  {reason_col}  {action_col}  {size_col}  {path_styled}");

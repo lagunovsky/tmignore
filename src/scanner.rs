@@ -53,7 +53,7 @@ const PHASE_FINISHED: u8 = 3;
 
 impl Progress {
     fn new() -> Self {
-        Progress {
+        Self {
             phase: AtomicU8::new(PHASE_INDEX),
             visited: Arc::new(AtomicU64::new(0)),
             checked: AtomicU64::new(0),
@@ -104,8 +104,10 @@ pub fn run_scan(config: &Config, opts: &ScanOptions) -> Result<ScanReport> {
     let reporter = spawn_json_progress(progress.clone());
     let result = run_scan_inner(config, opts, &progress, started);
     progress.set_phase(PHASE_FINISHED);
-    if let Some(handle) = reporter {
-        let _ = handle.join();
+    if let Some(handle) = reporter
+        && handle.join().is_err()
+    {
+        output::warn("progress reports stopped early");
     }
     result
 }
@@ -732,7 +734,9 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tmignore-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

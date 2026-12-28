@@ -96,7 +96,10 @@ impl Config {
         let scan_paths = if raw.scan_paths.is_empty() {
             vec![home.clone()]
         } else {
-            raw.scan_paths.iter().map(|p| paths::expand(p)).collect()
+            raw.scan_paths
+                .iter()
+                .map(|p| paths::expand(p, &home))
+                .collect()
         };
 
         // Default exclude_paths: macOS system directories where dev artefacts
@@ -110,7 +113,7 @@ impl Config {
             home.join("Pictures"),
         ];
         for p in &raw.exclude_paths {
-            exclude_paths.push(paths::expand(p));
+            exclude_paths.push(paths::expand(p, &home));
         }
 
         let extra_sentinels: Vec<(String, String)> = raw
@@ -123,23 +126,26 @@ impl Config {
         let disabled: std::collections::HashSet<PathBuf> = raw
             .disabled_cache_paths
             .iter()
-            .map(|s| paths::expand(s))
+            .map(|s| paths::expand(s, &home))
             .collect();
         let mut cache_paths: Vec<PathBuf> = Vec::new();
         for p in crate::sentinels::BUILTIN_CACHE_PATHS {
-            let expanded = paths::expand(p);
+            let expanded = paths::expand(p, &home);
             if !disabled.contains(&expanded) {
                 cache_paths.push(expanded);
             }
         }
-        let user_cache_paths: Vec<PathBuf> =
-            raw.cache_paths.iter().map(|p| paths::expand(p)).collect();
+        let user_cache_paths: Vec<PathBuf> = raw
+            .cache_paths
+            .iter()
+            .map(|p| paths::expand(p, &home))
+            .collect();
         cache_paths.extend(user_cache_paths.iter().cloned());
 
         let global_ignore_files = raw
             .global_ignore_files
             .iter()
-            .map(|p| paths::expand(p))
+            .map(|p| paths::expand(p, &home))
             .collect();
 
         let workers = if raw.workers == 0 {
@@ -148,7 +154,7 @@ impl Config {
             raw.workers
         };
 
-        Ok(Config {
+        Ok(Self {
             scan_paths,
             exclude_paths,
             extra_sentinels,
@@ -194,6 +200,7 @@ pub fn set_key(path: &std::path::Path, key: &str, value: &serde_json::Value) -> 
 
 /// Adds a folder to `cache_paths`, unless it is there already.
 pub fn add_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    let home = paths::home()?;
     let entry = paths::to_config(folder)?;
     edit_file(path, |doc| {
         let item = doc
@@ -202,7 +209,7 @@ pub fn add_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Resul
         let array = item
             .as_array_mut()
             .context("`cache_paths` in the config is not a list")?;
-        if !array.iter().any(|v| names(v.as_str(), folder)) {
+        if !array.iter().any(|v| names(v.as_str(), folder, &home)) {
             push_in_style(array, &entry);
         }
         Ok(())
@@ -211,12 +218,13 @@ pub fn add_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Resul
 
 /// Takes a folder off `cache_paths`.
 pub fn remove_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    let home = paths::home()?;
     edit_file(path, |doc| {
         if let Some(array) = doc
             .get_mut("cache_paths")
             .and_then(toml_edit::Item::as_array_mut)
         {
-            array.retain(|v| !names(v.as_str(), folder));
+            array.retain(|v| !names(v.as_str(), folder, &home));
         }
         Ok(())
     })
@@ -225,16 +233,21 @@ pub fn remove_cache_path(path: &std::path::Path, folder: &std::path::Path) -> Re
 /// Whether `remove_cache_path` can take this folder off the list, and if not,
 /// where its exclusion comes from.
 pub fn check_removable(path: &std::path::Path, folder: &std::path::Path) -> Result<()> {
+    let home = paths::home()?;
     let raw = if path.exists() {
         Config::read_raw(path)?
     } else {
         RawConfig::default()
     };
-    if raw.cache_paths.iter().any(|e| names(Some(e), folder)) {
+    if raw
+        .cache_paths
+        .iter()
+        .any(|e| names(Some(e), folder, &home))
+    {
         return Ok(());
     }
     let pattern = raw.cache_paths.iter().find(|e| {
-        paths::expand_glob(&paths::expand(e))
+        paths::expand_glob(&paths::expand(e, &home))
             .iter()
             .any(|p| p == folder)
     });
@@ -252,9 +265,9 @@ pub fn check_removable(path: &std::path::Path, folder: &std::path::Path) -> Resu
 }
 
 /// Whether a `cache_paths` entry is this very folder, not a pattern matching it.
-fn names(entry: Option<&str>, folder: &std::path::Path) -> bool {
+fn names(entry: Option<&str>, folder: &std::path::Path, home: &std::path::Path) -> bool {
     entry.is_some_and(|e| {
-        paths::expand(e) == folder || paths::to_config(folder).is_ok_and(|own| own == e)
+        paths::expand(e, home) == folder || paths::to_config(folder).is_ok_and(|own| own == e)
     })
 }
 
@@ -375,7 +388,7 @@ fn json_to_value(value: &serde_json::Value) -> Result<toml_edit::Value> {
 mod tests {
     use super::*;
 
-    fn temp_config(name: &str, text: &str) -> std::path::PathBuf {
+    fn temp_config(name: &str, text: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "tmignore-config-{name}-{}.toml",
             std::process::id()
@@ -461,7 +474,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let found = crate::paths::expand_glob(&root.join("*/plugins"));
+        let found = paths::expand_glob(&root.join("*/plugins"));
         assert_eq!(
             found,
             vec![
@@ -469,11 +482,11 @@ mod tests {
                 root.join("WebStorm2026.3/plugins")
             ]
         );
-        let braces = crate::paths::expand_glob(&root.join("{IDEA,WebStorm}2026.3"));
+        let braces = paths::expand_glob(&root.join("{IDEA,WebStorm}2026.3"));
         assert_eq!(braces.len(), 2);
         // No wildcard: returned as is, even when missing
         assert_eq!(
-            crate::paths::expand_glob(&root.join("missing")),
+            paths::expand_glob(&root.join("missing")),
             vec![root.join("missing")]
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -489,16 +502,10 @@ mod tests {
 
     #[test]
     fn tilde_expands_only_at_the_start() {
-        let home = crate::paths::home().unwrap();
-        assert_eq!(crate::paths::expand("~"), home);
-        assert_eq!(crate::paths::expand("~/x"), home.join("x"));
-        assert_eq!(
-            crate::paths::expand("/a/~/b"),
-            std::path::PathBuf::from("/a/~/b")
-        );
-        assert_eq!(
-            crate::paths::expand("~other/x"),
-            std::path::PathBuf::from("~other/x")
-        );
+        let home = paths::home().unwrap();
+        assert_eq!(paths::expand("~", &home), home);
+        assert_eq!(paths::expand("~/x", &home), home.join("x"));
+        assert_eq!(paths::expand("/a/~/b", &home), PathBuf::from("/a/~/b"));
+        assert_eq!(paths::expand("~other/x", &home), PathBuf::from("~other/x"));
     }
 }

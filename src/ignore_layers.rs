@@ -28,7 +28,7 @@ pub enum MatchResult {
 
 impl MatchResult {
     pub fn is_whitelist(&self) -> bool {
-        matches!(self, MatchResult::Whitelist)
+        matches!(self, Self::Whitelist)
     }
 }
 
@@ -53,7 +53,7 @@ impl IgnoreHierarchy {
                 Err(e) => output::warn(format!("{e:#}")),
             }
         }
-        IgnoreHierarchy {
+        Self {
             global,
             local_external: Vec::new(),
             tmignore: Vec::new(),

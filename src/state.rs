@@ -26,7 +26,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State {
+        Self {
             version: default_version(),
             exclusions: BTreeMap::new(),
             last_scan: None,
@@ -76,14 +76,14 @@ impl State {
     pub fn load() -> Result<Self> {
         let path = paths::state_file()?;
         if !path.exists() {
-            return Ok(State::default());
+            return Ok(Self::default());
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read state: {}", path.display()))?;
         if text.trim().is_empty() {
-            return Ok(State::default());
+            return Ok(Self::default());
         }
-        let mut state: State = serde_json::from_str(&text)
+        let mut state: Self = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse state: {}", path.display()))?;
         // Version 0 only ever came from a State::default() bug — normalize.
         if state.version == 0 {

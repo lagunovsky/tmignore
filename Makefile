@@ -1,5 +1,5 @@
 .PHONY: build install app check lint test fmt tools
-.PHONY: cli-fmt cli-fmt-check cli-lint cli-test app-fmt app-fmt-check app-lint app-dupes app-dupes-report
+.PHONY: cli-fmt cli-fmt-check cli-lint cli-test app-fmt app-fmt-check app-lint app-analyze app-dupes app-dupes-report
 
 # Rust comes from rustup, which reads rust-toolchain.toml. Homebrew keeps rustup out of PATH because
 # it conflicts with its own rust, so its directory is put first here.
@@ -35,7 +35,7 @@ install:
 
 check: lint test
 
-lint: cli-lint app-lint app-dupes
+lint: cli-lint app-lint app-analyze app-dupes
 
 test: cli-test
 
@@ -93,6 +93,16 @@ app-fmt-check:
 
 app-lint: app-fmt-check $(SWIFTLINT)
 	cd app && ../$(SWIFTLINT) lint --quiet
+
+# Dead code and unused imports, which take the compiler's index: SwiftLint reads the log of a clean
+# build, made apart from app/.build so as not to throw that one away.
+APP_ANALYZE := $(CURDIR)/bin/analyze
+app-analyze: $(SWIFTLINT)
+	mkdir -p $(APP_ANALYZE)
+	cd app && swift package --scratch-path $(APP_ANALYZE)/build clean
+	cd app && swift build -v --scratch-path $(APP_ANALYZE)/build > $(APP_ANALYZE)/build.log 2>&1 || \
+		{ tail -40 $(APP_ANALYZE)/build.log; exit 1; }
+	cd app && ../$(SWIFTLINT) analyze --quiet --compiler-log-path $(APP_ANALYZE)/build.log
 
 # Two passes, both fatal: exact copies and structurally similar functions, then copies whose names
 # were changed.

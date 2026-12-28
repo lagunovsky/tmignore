@@ -3,3 +3,15 @@ allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 allow-unwrap-in-tests = true
+
+# What only one module may do. A ban is lifted with #[expect(clippy::disallowed_methods, reason = "…")]
+# on the one item that needs it, or at the top of the module that owns the job.
+disallowed-methods = [
+    { path = "xattr::get", reason = "the exclusion attribute is read by tmutil::is_excluded" },
+    { path = "xattr::set", reason = "the exclusion attribute is written by tmutil::add_exclusion, which explains what macOS refuses" },
+    { path = "xattr::remove", reason = "the exclusion attribute is cleared by tmutil::remove_exclusion" },
+    { path = "dirs::home_dir", reason = "ask paths::home, which fails when there is no home folder instead of going on without one" },
+    { path = "dirs::config_dir", reason = "on macOS this is ~/Library/Application Support; our files are in paths::config_dir" },
+    { path = "std::env::current_dir", reason = "state.json holds absolute paths; make one with scanner::absolutize" },
+    { path = "std::process::exit", reason = "return an error; main picks the exit code, and destructors run" },
+]

@@ -18,10 +18,10 @@ struct LastScan: Decodable, Equatable {
 }
 
 struct CoreStatus: Decodable, Equatable {
-    let version: String
-    let configPath: String
-    let configExists: Bool
     let statePath: String
+    // Not shown: with it the status differs once a check has excluded something,
+    // and an open Excluded Folders window reloads.
+    // swiftlint:disable:next unused_declaration - read by the synthesized ==
     let exclusions: Int
     let lastScan: LastScan?
     let intervalSeconds: UInt64
@@ -32,7 +32,6 @@ struct EffectiveConfig: Decodable, Equatable {
     let scanPaths: [String]
     let excludePaths: [String]
     let localIgnoreFiles: [String]
-    let globalIgnoreFiles: [String]
     let serviceIntervalSeconds: UInt64
 }
 
@@ -67,31 +66,19 @@ struct ScanProgress: Equatable {
     let total: UInt64
 }
 
+/// A folder in a result; only how many there are is of interest here.
+struct ResultEntry: Decodable {}
+
 struct ScanResult: Decodable {
-    struct Item: Decodable {
-        let path: String
-        let reason: String
-        let bytes: UInt64?
-    }
-
-    struct Failure: Decodable {
-        let path: String
-        let error: String
-    }
-
-    let durationSecs: Double
-    let visitedDirs: UInt64
-    let excluded: [Item]
-    let bytesNew: UInt64
+    let excluded: [ResultEntry]
     let alreadyExcluded: Int
-    let bytesAlready: UInt64
-    let failures: [Failure]
+    let failures: [ResultEntry]
 }
 
 /// What `tmignore check` excluded.
 struct CheckResult: Decodable {
-    let excluded: [ScanResult.Item]
-    let failures: [ScanResult.Failure]
+    let excluded: [ResultEntry]
+    let failures: [ResultEntry]
 }
 
 extension JSONDecoder {

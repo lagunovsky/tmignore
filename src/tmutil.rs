@@ -1,3 +1,6 @@
+//! The one module that touches Time Machine's exclusion attribute.
+#![expect(clippy::disallowed_methods, reason = "this module owns the attribute")]
+
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Command;
@@ -76,26 +79,6 @@ pub fn remove_exclusion(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).with_context(|| format!("removexattr {}", path.display())),
     }
-}
-
-/// Fallback: call `tmutil addexclusion` via shell. Unused in normal flow —
-/// kept for diagnostics should the direct xattr approach ever get rejected
-/// by a future macOS version. Slow (~10s/call).
-#[allow(dead_code)]
-pub fn add_exclusion_via_tmutil(path: &Path) -> Result<()> {
-    let output = Command::new("tmutil")
-        .arg("addexclusion")
-        .arg(path)
-        .output()
-        .context("failed to run tmutil addexclusion")?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "tmutil addexclusion {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
 }
 
 /// Directory size in bytes (via `du -sk` — 1KB blocks).

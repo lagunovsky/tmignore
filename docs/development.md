@@ -36,12 +36,20 @@ make fmt     # rustfmt and swift-format, in place
 
 | Target | What it runs |
 |---|---|
-| `cli-lint` | rustfmt check, Clippy with `pedantic` and the lints in `Cargo.toml` (`-D warnings`), cargo-modernize, cargo-machete, cargo-deny (licenses, duplicate crates, sources — `deny.toml`), jscpd |
+| `cli-lint` | rustfmt check, Clippy with `pedantic`, the lints in `Cargo.toml` and the bans in `clippy.toml` (`-D warnings`), cargo-modernize, cargo-machete, cargo-deny (licenses, duplicate crates, sources — `deny.toml`), jscpd |
 | `app-lint` | swift-format (`app/.swift-format`) and SwiftLint (`app/.swiftlint.yml`) in strict mode |
+| `app-analyze` | SwiftLint's analyzer over a clean build in `bin/analyze`: unused declarations and imports |
 | `app-dupes` | jscpd twice: exact copies, then copies with renamed identifiers |
 | `cli-test` | `cargo test` |
 
-The rules come from Vial. Printing in the CLI goes only through `src/output.rs`, so JSON mode can silence it in one place; the Swift side logs through `os.Logger` and never makes a value public in the log without a reason next to it.
+The rules come from Vial and CarDeck:
+
+- A lint is silenced with `#[expect(lint, reason = "…")]` on the one item that needs it, never with `#[allow]`: an `expect` that is no longer needed is itself a warning.
+- A failure is handled or reported. Dropping a result with `let _ =` takes an `#[expect]` that says why.
+- What only one module may do is banned everywhere else in `clippy.toml`, with the function to call instead: the exclusion attribute belongs to `src/tmutil.rs`, the home folder to `src/paths.rs`.
+- `rust-version` follows the pinned compiler, so cargo-modernize asks for the forms of the Rust in use.
+
+Printing in the CLI goes only through `src/output.rs`, so JSON mode can silence it in one place; the Swift side logs through `os.Logger` and never makes a value public in the log without a reason next to it.
 
 Tools are pinned in the `Makefile` and installed into `bin/tools` on first use: SwiftLint and jscpd as release binaries checked against a SHA-256, the cargo tools with `cargo install --locked`. Rust itself is pinned in `rust-toolchain.toml` and comes from rustup; the Makefile and `build.sh` put rustup ahead of a Homebrew `cargo`.
 
@@ -50,6 +58,7 @@ Tools are pinned in the `Makefile` and installed into `bin/tools` on first use: 
 | Command | Used for |
 |---|---|
 | `tmignore scan --json` | Scans; prints NDJSON `progress` events every half second, then a `done` event with the result |
+| `tmignore check --json` | Once a minute, the folders that changed, NUL-separated on standard input |
 | `tmignore status --json` | The last scan's summary (from `state.json`), the interval, whether the old LaunchAgent is installed |
 | `tmignore list --json` | The Excluded Folders window |
 | `tmignore config show` / `config set KEY JSON` | Settings. `config set` edits `config.toml` in place, keeping comments |
@@ -66,6 +75,7 @@ The app scans when `service_interval_seconds` (from `config.toml`) has passed si
 | `src/` | The CLI: walk, sentinels, ignore files, xattr exclusions, state |
 | `app/Sources/TMIgnore/AppModel.swift` | App state and the scan scheduler |
 | `app/Sources/TMIgnore/Services/Core.swift` | Runs the bundled CLI and decodes its JSON |
+| `app/Sources/TMIgnore/Services/ChangeChecker.swift`, `FolderChanges.swift` | Read the FSEvents journal between scans and check what changed |
 | `app/Sources/TMIgnore/Services/FullDiskAccess.swift` | Detects Full Disk Access and opens its settings pane |
 | `app/Sources/TMIgnore/Views` | The menu bar panel and the Excluded Folders window |
 | `scripts/make-icon.swift`, `scripts/build-icon.sh` | Draw the app icon and pack `AppIcon.icns` |

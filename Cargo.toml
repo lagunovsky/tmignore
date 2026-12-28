@@ -2,7 +2,7 @@
 name = "tmignore"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 description = "Exclude development dependency directories from Time Machine backups"
 license = "MIT"
 readme = "README.md"
@@ -33,6 +33,7 @@ strip = true
 
 [lints.rust]
 unsafe_code = "forbid"
+unused_qualifications = "warn"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -45,6 +46,17 @@ unimplemented = "warn"
 unreachable = "warn"
 unwrap_used = "warn"
 dbg_macro = "warn"
+use_self = "warn"
+# A lint is silenced with #[expect(lint, reason = "…")] on the one item that
+# needs it: unlike #[allow], it complains once it is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# A failure is handled or reported; dropping one takes an #[expect] that says why.
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+unused_result_ok = "warn"
+# A new variant must be looked at in every match.
+wildcard_enum_match_arm = "warn"
 # Terminal output goes through `output`, the one module allowed to print, so
 # JSON mode can silence it in one place.
 print_stderr = "warn"

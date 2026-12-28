@@ -116,6 +116,10 @@ pub fn install(interval_seconds: u64, config_path: Option<&Path>) -> Result<()> 
         .with_context(|| format!("failed to write plist: {}", plist_path.display()))?;
 
     // Unload first if already loaded, to refresh.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fails when it isn't loaded, as on a first install"
+    )]
     let _ = Command::new("launchctl")
         .arg("unload")
         .arg(&plist_path)
@@ -146,6 +150,10 @@ pub fn uninstall() -> Result<()> {
         return Ok(());
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fails when it isn't loaded, and it goes away with the plist"
+    )]
     let _ = Command::new("launchctl")
         .arg("unload")
         .arg(&plist_path)
